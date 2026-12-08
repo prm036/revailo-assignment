@@ -206,7 +206,14 @@ class Array(DraftLink):
     # -- recompute ---------------------------------------------------------
     def execute(self, obj):
         """Derive the placements and publish the shape."""
-        if self.props_changed_placement_only(obj) or not obj.Base:
+        if not obj.Base:
+            # No base, no elements: publish that rather than keep describing
+            # the base the array used to have.
+            self.buildShape(obj, obj.Placement, [])
+            self.props_changed_clear()
+            return
+
+        if self.props_changed_placement_only(obj):
             self.props_changed_clear()
             return
 
@@ -339,6 +346,16 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
         rc = xcount * r_distance
         trans = App.Vector(direction).multiply(rc)
         circumference = 2 * rc * math.pi
+        if circumference <= 0 or tan_distance <= 0:
+            # No finite number of copies sits a non-positive distance apart,
+            # and a ring of no circumference holds none. Either way this ring
+            # gets no copies -- an answer the derived properties can state --
+            # rather than a division by zero that aborts the recompute and
+            # leaves Count / PlacementList describing the old parameters.
+            if tan_distance <= 0 < circumference:
+                _wrn("Circular array: a tangential distance of %s places no "
+                     "copies on ring %d." % (tan_distance, xcount))
+            continue
         n = math.floor(circumference / tan_distance)
         n = int(math.floor(n / symmetry) * symmetry)
         if n == 0:

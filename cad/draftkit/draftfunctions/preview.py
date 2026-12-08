@@ -36,14 +36,22 @@ is not transformed (it has no geometry of its own).
 
 The session holds the document's one open transaction for its lifetime, so
 it should be ended (committed or cancelled) before another command opens
-one.
+one. At the start it commits a transaction that is already open, exactly as
+FreeCAD's own `openTransaction` does, rather than discarding the caller's undo
+step. Only one session per document can be open: a second would take over the
+first one's transaction, so starting one cancels an unfinished predecessor.
 """
+
+import weakref
 
 import FreeCAD as App
 
 from draftfunctions import scale as _scale
 from draftutils import gui_utils
 from draftutils import utils
+
+# The open session of each document, if any.
+_ACTIVE = weakref.WeakKeyDictionary()
 
 
 class PreviewSession:
@@ -59,6 +67,12 @@ class PreviewSession:
 
         self.label = label
         self.document = self.objects[0].Document
+        # A second session would take over the first one's transaction, after
+        # which the first could no longer cancel. Starting a new preview
+        # abandons an unfinished one, the way an interactive tool does.
+        previous = _ACTIVE.get(self.document)
+        if previous is not None:
+            previous.cancel()
         self.transform = App.Placement()
         # Only these have their placement written; groups are carried in
         # `objects` (and selected on commit) but have no geometry to move.
@@ -71,8 +85,13 @@ class PreviewSession:
             for obj in self._targets if "Points" in obj.PropertiesList
         }
         self._scaled = False
+        # A transaction somebody else left open is committed first, as
+        # FreeCAD does when a new one opens: overwriting it would silently
+        # lose that undo step. A no-op when nothing is open.
+        self.document.commitTransaction()
         self.document.openTransaction(label)
         self._active = True
+        _ACTIVE[self.document] = self
 
     # -- state -------------------------------------------------------------
     @property
@@ -126,6 +145,9 @@ class PreviewSession:
         while a scale is shown.
         """
         self._check_active()
+        if isinstance(scale_factor, (int, float)):
+            # A number is a uniform factor; `Vector(2)` would be (2, 0, 0).
+            scale_factor = App.Vector(scale_factor, scale_factor, scale_factor)
         self._restore_points()
         self.transform = App.Placement()
         for obj in self._targets:
@@ -159,7 +181,7 @@ class PreviewSession:
         # if something was left touched while the preview was open.
         self.document.recompute()
         self.document.commitTransaction()
-        self._active = False
+        self._end()
         gui_utils.select(self.objects)
         return self.objects
 
@@ -175,8 +197,13 @@ class PreviewSession:
             proxy = getattr(obj, "Proxy", None)
             if proxy is not None and hasattr(proxy, "props_changed_clear"):
                 proxy.props_changed_clear()
-        self._active = False
+        self._end()
         return self.objects
+
+    def _end(self):
+        self._active = False
+        if _ACTIVE.get(self.document) is self:
+            del _ACTIVE[self.document]
 
     def _check_active(self):
         if not self._active:
