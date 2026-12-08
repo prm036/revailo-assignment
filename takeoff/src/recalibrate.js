@@ -10,47 +10,50 @@ import { priceShape } from "./pricing.js";
 /**
  * Reprice one sheet's shapes for a new scale, as a unit.
  *
+ * Every dimensional shape is re-measured from its own `verts_norm` at the new
+ * scale. There is deliberately no "rescale the cached numbers by new/old"
+ * shortcut: an area goes with the SQUARE of the scale, a run's vertical legs
+ * are not on the drawing and do not scale at all, a wall's height does not
+ * scale, and multiplying already-rounded caches compounds rounding on every
+ * recalibrate. Re-measuring a ring is a handful of multiplies per vertex.
+ *
  * @param shapes        every shape on the sheet
  * @param dims          the sheet's logical image size
  * @param feetPerPx     the NEW scale
  * @param conditions    all conditions (for the defaults a shape inherits)
- * @param prevFeetPerPx the scale being replaced, when it is known
+ * @param _prevFeetPerPx the scale being replaced -- accepted for callers that
+ *                      pass it, and ignored: the answer cannot depend on it
  */
-export function repriceSheet(shapes, dims, feetPerPx, conditions, prevFeetPerPx = null) {
+export function repriceSheet(shapes, dims, feetPerPx, conditions, _prevFeetPerPx = null) {
   const byId = new Map(shapes.map((s) => [s.id, s]));
   const conds = new Map((conditions || []).map((c) => [c.id, c]));
-
-  // Fast path. A calibration change does not touch a single vertex, so when
-  // we know the scale we are coming FROM we can rescale the cached numbers
-  // instead of walking every ring again. On a dense sheet this is the
-  // difference between an instant recalibrate and a visible stall.
-  const prev = Number(prevFeetPerPx);
-  const ratio = Number.isFinite(prev) && prev > 0 ? Number(feetPerPx) / prev : null;
 
   return shapes.map((shape) => {
     if (shape.measure_role === "count") return shape;
 
-    let computed;
-    if (ratio != null && shape.computed) {
-      const c = shape.computed;
-      computed = {
-        ...c,
-        ...(c.area_sf != null ? { area_sf: +(c.area_sf * ratio).toFixed(2) } : {}),
-        ...(c.perimeter_lf != null ? { perimeter_lf: +(c.perimeter_lf * ratio).toFixed(2) } : {}),
-      };
-    } else {
-      computed = priceShape(shape, dims, feetPerPx, conds.get(shape.condition_id));
-    }
-
+    const computed = priceShape(shape, dims, feetPerPx, conds.get(shape.condition_id));
     const next = { ...shape, computed };
 
     // A deduct that was reconciled into a parent carries the parent's frozen
     // pre-cut snapshot, so deleting the deduct can put the parent back. That
-    // snapshot holds quantities too.
+    // snapshot holds quantities too, priced at the OLD scale: re-measure them
+    // from the snapshot's own geometry, or un-cutting after a recalibrate
+    // restores the parent at a scale the sheet no longer has.
     const prevSnap = shape.origin?.parent_prev;
-    const parent = prevSnap && byId.get(shape.cuts_shape_id);
-    if (prevSnap && parent) {
-      next.origin = { ...shape.origin, parent_prev: { ...prevSnap } };
+    if (prevSnap && Array.isArray(prevSnap.verts_norm)) {
+      const parent = byId.get(shape.cuts_shape_id);
+      const snapShape = {
+        ...(parent || { measure_role: "floor_area" }),
+        verts_norm: prevSnap.verts_norm,
+        verts_norm_voids: prevSnap.verts_norm_voids,
+      };
+      next.origin = {
+        ...shape.origin,
+        parent_prev: {
+          ...prevSnap,
+          computed: priceShape(snapShape, dims, feetPerPx, conds.get(snapShape.condition_id)),
+        },
+      };
     }
     return next;
   });

@@ -38,18 +38,15 @@ export function pasteShapes(clipboard, target, conditions, offset = 0.03) {
   const conds = new Map((conditions || []).map((c) => [c.id, c]));
   return (clipboard || []).map((entry) => {
     const sameSheet = entry.from_sheet === target.sheet_id;
-    const verts = entry.verts_norm.map(([x, y]) =>
-      sameSheet
-        ? [Math.min(0.999, x + offset), Math.min(0.999, y + offset)]
-        : [x, y],
-    );
-    const voids = (entry.verts_norm_voids || []).map((ring) =>
-      ring.map(([x, y]) =>
-        sameSheet
-          ? [Math.min(0.999, x + offset), Math.min(0.999, y + offset)]
-          : [x, y],
-      ),
-    );
+    // The nudge is ONE rigid translation of the whole shape, voids included.
+    // Clamping each vertex to the sheet edge on its own would squash a shape
+    // that sits near the edge and the copy would quietly measure less than
+    // the original. Per axis: nudge forward if the shape still fits, else
+    // backward, else not at all.
+    const [dx, dy] = sameSheet ? rigidNudge(entry.verts_norm, offset) : [0, 0];
+    const move = ([x, y]) => [x + dx, y + dy];
+    const verts = entry.verts_norm.map(move);
+    const voids = (entry.verts_norm_voids || []).map((ring) => ring.map(move));
     const shape = {
       id: mintId("shp"),
       sheet_id: target.sheet_id,
@@ -68,6 +65,18 @@ export function pasteShapes(clipboard, target, conditions, offset = 0.03) {
       computed: priceShape(shape, target.dims, target.feet_per_px, conds.get(shape.condition_id)),
     };
   });
+}
+
+/** The per-axis offset that keeps every vertex of `verts` inside 0..1. */
+function rigidNudge(verts, offset) {
+  const axis = (i) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const v of verts) { lo = Math.min(lo, v[i]); hi = Math.max(hi, v[i]); }
+    if (hi + offset <= 1) return offset;
+    if (lo - offset >= 0) return -offset;
+    return 0;
+  };
+  return verts.length ? [axis(0), axis(1)] : [0, 0];
 }
 
 /** Copy a shape and immediately paste it back onto its own sheet. */
@@ -136,6 +145,10 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
  */
 export function reassignCondition(shape, conditionId, sheet, conditions) {
   const conds = new Map((conditions || []).map((c) => [c.id, c]));
+  if (!conds.has(conditionId)) {
+    // pricing against a missing condition would quietly zero a wall's area
+    throw new Error(`No condition "${conditionId}" to move the measurement to.`);
+  }
   const next = { ...shape, condition_id: conditionId };
   return {
     ...next,
@@ -157,7 +170,9 @@ export function deleteCutout(shapes, deductId) {
   const snap = deduct.origin?.parent_prev;
   const parentId = deduct.cuts_shape_id;
   const out = shapes.filter((s) => s.id !== deductId);
-  if (!snap || !parentId) return { shapes: out, restored: null };
+  if (!snap || !parentId || !out.some((s) => s.id === parentId)) {
+    return { shapes: out, restored: null };
+  }
   return {
     shapes: out.map((s) =>
       s.id === parentId

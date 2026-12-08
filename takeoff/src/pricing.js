@@ -26,8 +26,9 @@ export function linearVerticalFt(shape, cond) {
   // takes a leg, whatever its condition's defaults say
   if (shape?.origin?.derived) return { rise: 0, drop: 0 };
   const pick = (own, dflt) => {
-    const v = own != null && own !== "" ? Number(own) : Number(dflt);
-    return Number.isFinite(v) && v > 0 ? v : 0;
+    const mine = numOrNull(own);
+    const v = mine !== null ? mine : numOrNull(dflt);
+    return v !== null && v > 0 ? v : 0;
   };
   return {
     rise: pick(shape?.rise_ft, cond?.rise_ft),
@@ -55,10 +56,16 @@ export function wallHeightFt(shape, cond) {
  *             plan_lf?: number, vertical_lf?: number }}
  */
 export function priceShape(shape, dims, feetPerPx, cond) {
-  const pts = toPixels(shape.verts_norm, dims);
-  const u = Number(feetPerPx) || 0;
-
   if (shape.measure_role === "count") return { count: 1 };
+
+  // A sheet with no scale cannot measure anything. Pricing it at 0 ft/px
+  // would write a MEASURED zero into the cache -- and a cached zero is never
+  // healed, so the shape would read 0 forever even after the sheet is scaled.
+  // Unmeasured is an empty cache: the summers read it as nothing, `needsMetrics`
+  // sees it, and the heal / recalibrate prices it once a scale exists.
+  const u = numOrNull(feetPerPx);
+  if (u === null || u <= 0) return {};
+  const pts = toPixels(shape.verts_norm, dims);
 
   if (shape.measure_role === "surface_area") {
     const h = wallHeightFt(shape, cond);
@@ -112,7 +119,9 @@ export function needsMetrics(shape) {
     case "deduct":
       return c.area_sf == null && n >= 3;
     case "surface_area":
-      return !c.area_sf && n >= 2;
+      // `== null`, like every other role: a wall at a stated height of 0 has a
+      // measured area of 0, and that is a value, not a gap
+      return c.area_sf == null && n >= 2;
     case "linear":
       return c.perimeter_lf == null && n >= 2;
     default:
@@ -128,6 +137,12 @@ export function needsMetrics(shape) {
 export function describeShape(shape, cond, fmt = {}) {
   const tag = cond?.finish_tag || "(untagged)";
   const c = shape.computed || {};
+  // an unmeasured shape (no scale yet) says so rather than quoting 0.00
+  const key = shape.measure_role === "count" ? null
+    : shape.measure_role === "linear" ? c.perimeter_lf : c.area_sf;
+  if (shape.measure_role !== "count" && key == null) {
+    return `${tag} - not measured (sheet has no scale)`;
+  }
   const n2 = fmt.n2 || ((v) => (Number(v) || 0).toFixed(2));
   const area = n2(c.area_sf || 0);
   const lf = n2(c.perimeter_lf || 0);

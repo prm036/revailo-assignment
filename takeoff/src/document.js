@@ -12,7 +12,7 @@
 
 import { TAKEOFF_SCHEMA } from "./constants.js";
 import { priceShape, needsMetrics } from "./pricing.js";
-import { repairConditionMultipliers } from "./multiplier.js";
+import { repairConditionMultipliers, describeMultiplierRepair } from "./multiplier.js";
 import { validateShape, validateCondition } from "./model.js";
 
 /** The condition keys a saved document carries. */
@@ -85,7 +85,9 @@ export function parseTakeoffDocument(raw) {
     (raw.conditions || []).map((c) => pick(c, CONDITION_KEYS)),
   );
   if (repaired.length) {
-    notes.push(`Repaired ${repaired.length} condition multiplier(s).`);
+    // name WHICH condition and what it now bills at -- a bare count leaves
+    // the operator nothing to check
+    notes.push(describeMultiplierRepair(repaired));
   }
   for (const c of conditions) {
     const errs = validateCondition(c);

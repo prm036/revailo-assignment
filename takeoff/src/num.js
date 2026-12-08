@@ -12,11 +12,15 @@ export const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
 
 /**
  * Coerce a stored field to a number, or `null` when the field is ABSENT.
- * `null`, `undefined` and `""` are absence; everything else is coerced and
- * returned only when it lands on a finite number.
+ * `null`, `undefined`, `""` and a blank string are absence; a number or a
+ * numeric string is returned only when it lands on a finite number. Anything
+ * else (a boolean, an array, an object) is not a number at all and reads as
+ * absent -- `Number(" ")`, `Number(false)` and `Number([])` are all 0, and a
+ * stored field that is not a number must never become a measured zero.
  */
 export function numOrNull(v) {
-  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v !== "string" || v.trim() === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }

@@ -15,7 +15,24 @@ import { rollUpConditions, rollUpBySheet, grandTotals } from "./rollup.js";
 import { setWallHeight, clearWallHeight, changeConditionHeight, duplicateShape } from "./editing.js";
 import { buildTakeoffDocument, parseTakeoffDocument, healDocument } from "./document.js";
 import { scaleFromLabel, scaleFromCalibration, scaleFromRatio, describeScale } from "./scale.js";
-import { mintId } from "./model.js";
+import { mintId, isRole } from "./model.js";
+import { numOrNull } from "./num.js";
+import { heightInputToFeet } from "./units.js";
+
+/** The fewest vertices each role can be measured from honestly. */
+const MIN_VERTS = { floor_area: 3, deduct: 3, surface_area: 2, linear: 2, count: 1 };
+
+/**
+ * A height the caller typed, in display units, as internal feet -- or a
+ * UserError. Absent (`undefined`, `null`, blank) is NOT zero: `Number(null)`
+ * is 0, and an omitted argument must never be stored as a height of nothing.
+ */
+function heightArgToFeet(height, units, what) {
+  const v = numOrNull(height);
+  if (v === null) throw new UserError(`Provide ${what} (a number, 0 allowed).`);
+  if (v < 0) throw new UserError(`${what} must not be negative.`);
+  return heightInputToFeet(v, units);
+}
 
 export class UserError extends Error {}
 
@@ -97,8 +114,13 @@ export class Session {
   commit_measurement({ sheet_id, condition_id, measure_role, verts_norm, label, height_ft }) {
     const sheet = this.sheet(sheet_id);
     const cond = this.condition(condition_id);
-    if (!Array.isArray(verts_norm) || verts_norm.length < 1) {
-      throw new UserError("verts_norm must carry at least one vertex.");
+    if (!isRole(measure_role)) {
+      throw new UserError(`Unknown measure_role "${measure_role}".`);
+    }
+    if (!Array.isArray(verts_norm) || verts_norm.length < MIN_VERTS[measure_role]) {
+      throw new UserError(
+        `A ${measure_role} needs at least ${MIN_VERTS[measure_role]} vertices in verts_norm.`,
+      );
     }
     const shape = {
       id: mintId("shp"),
@@ -141,7 +163,7 @@ export class Session {
 
   set_condition_height({ condition_id, height }) {
     this.condition(condition_id);
-    const feet = this.units === "metric" ? Number(height) / 0.3048 : Number(height);
+    const feet = heightArgToFeet(height, this.units, "a condition height");
     const res = changeConditionHeight(this.conditions, this.shapes, condition_id, feet, this.sheets);
     this.conditions = res.conditions;
     this.shapes = res.shapes;
