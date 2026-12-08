@@ -28,17 +28,18 @@ def get_type(obj):
     proxy = getattr(obj, "Proxy", None)
     if proxy is not None and hasattr(proxy, "Type"):
         return proxy.Type
-    if obj.isDerivedFrom("App::DocumentObjectGroup"):
-        return "Group"
+    type_id = getattr(obj, "TypeId", None)
+    if type_id:
+        return type_id
     return "Unknown"
 
 
 def get_real_name(name):
     """Strip FreeCAD's numeric suffix from an internal name."""
-    for i, char in enumerate(name):
-        if char in "0123456789":
-            return name[:i]
-    return name
+    # Only the TRAILING digits are the suffix: "Level2Walls003" -> "Level2Walls".
+    # A name that is nothing but digits is returned unchanged.
+    stripped = name.rstrip("0123456789")
+    return stripped if stripped else name
 
 
 def is_closed_edge(edge_index, obj):
@@ -48,21 +49,44 @@ def is_closed_edge(edge_index, obj):
     back to point 0. An open wire of N points has only N-1 edges, so this is
     never true for one.
     """
+    if not getattr(obj, "Closed", False):
+        return False
     return edge_index + 1 >= len(obj.Points)
 
 
 def get_group_contents(objects):
-    """Flatten groups into the objects they contain."""
+    """Flatten groups into the objects they contain.
+
+    The group itself is kept in the result, ahead of its contents, so that a
+    copy can recreate it; callers that act on placements must skip it (see
+    `is_group`). A single object and a list holding it expand identically.
+    Every object appears once, in first-seen order, even if it is reachable
+    through more than one group.
+    """
+    if isinstance(objects, tuple):
+        objects = list(objects)
     if not isinstance(objects, list):
         objects = [objects]
     out = []
+    seen = set()
+
+    def visit(obj):
+        if obj is None or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        out.append(obj)
+        if is_group(obj):
+            for child in obj.Group:
+                visit(child)
+
     for obj in objects:
-        if obj.isDerivedFrom("App::DocumentObjectGroup"):
-            out.append(obj)
-            out.extend(get_group_contents(obj.Group))
-        else:
-            out.append(obj)
+        visit(obj)
     return out
+
+
+def is_group(obj):
+    """True for a document group: it has contents, not geometry of its own."""
+    return obj.isDerivedFrom("App::DocumentObjectGroup")
 
 
 def filter_objects(objects, copy=False):

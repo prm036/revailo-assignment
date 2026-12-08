@@ -49,6 +49,12 @@ class Wire(DraftObject):
             return
         pts = list(obj.Points)
         if len(pts) < 2:
+            # Fewer than two points is still an answer: no edges, no length,
+            # no area. Returning early would leave the previous shape and its
+            # Length / Area describing points that are no longer there.
+            obj.Shape = Part.Wire(pts, False)
+            obj.Length = 0.0
+            obj.Area = 0.0
             self.props_changed_clear()
             return
         shape = Part.makePolygon(pts, closed=bool(obj.Closed))

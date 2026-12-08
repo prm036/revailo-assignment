@@ -56,13 +56,25 @@ class DraftObject:
         if hasattr(self, "props_changed"):
             delattr(self, "props_changed")
 
-    def props_changed_placement_only(self):
+    def props_changed_placement_only(self, obj=None):
         """True when nothing but `Placement` changed since the last execute.
 
         `Shape` and `_LinkTouched` are removed first: they are consequences of
         a change, not changes in their own right.
+
+        `obj` must be supplied by any object whose shape is derived from OTHER
+        objects (an array, from its Base). `props_changed` only records the
+        object's own properties; it cannot see that a dependency changed in
+        the same recompute. An object that is re-executed because its Base
+        moved, and whose own Placement also changed, would otherwise skip the
+        rebuild and keep a shape and derived properties built from the old
+        Base. The proxy cannot tell whether a dependency changed, so when the
+        object has any, the shortcut is not taken: rebuilding is always
+        correct, skipping is only an optimisation.
         """
         if not hasattr(self, "props_changed"):
+            return False
+        if obj is not None and obj.OutList:
             return False
         props = set(self.props_changed)
         for prop in ("_LinkTouched", "Shape"):

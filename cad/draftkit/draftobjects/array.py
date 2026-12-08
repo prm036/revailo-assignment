@@ -46,6 +46,10 @@ class Array(DraftLink):
         `Count` arrived in v0.21 and `PlacementList` (for a non-link array) in
         v1.1. A file that already carries both needs nothing.
         """
+        # Chain up first so that it happens on every path: the base class drops
+        # the change list recorded before the save and sets the link up.
+        super().onDocumentRestored(obj)
+
         if hasattr(obj, "Count") and hasattr(obj, "PlacementList"):
             return
 
@@ -202,7 +206,7 @@ class Array(DraftLink):
     # -- recompute ---------------------------------------------------------
     def execute(self, obj):
         """Derive the placements and publish the shape."""
-        if self.props_changed_placement_only() or not obj.Base:
+        if self.props_changed_placement_only(obj) or not obj.Base:
             self.props_changed_clear()
             return
 
@@ -273,9 +277,16 @@ def polar_placements(base_placement, center, angle, number, axis, axisvector):
     The elements cover `angle` degrees about `axis` through `center`, starting
     at the base object.
     """
+    # A polar array of no elements has no elements: a computed zero is an
+    # answer, not a reason to fall back to the base object.
+    if number <= 0:
+        return []
+
     placements = [base_placement.copy()]
 
-    if number == 0:
+    # One element is the base itself, whatever the angle. (Without this, a
+    # partial sweep divides by `number - 1` == 0.)
+    if number == 1:
         return placements
 
     if angle == 360:
@@ -316,6 +327,12 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
         lead = (1, 0, 0)
 
     direction = axis.cross(App.Vector(lead)).normalize()
+
+    # `NumberCircles` counts the base as one circle, so zero circles is zero
+    # elements -- not the base on its own.
+    if circle_number <= 0:
+        return []
+
     placements = [base_placement.copy()]
 
     for xcount in range(1, circle_number):
@@ -331,8 +348,15 @@ def circ_placements(base_placement, r_distance, tan_distance, axis, center,
         for ycount in range(0, n):
             npl = base_placement.copy()
             npl.translate(trans)
-            npl.rotate(npl.Rotation.inverted().multVec(center - trans),
-                       axis,
+            # `rotate` with comp=False reads BOTH the centre and the axis in
+            # the placement's own frame, so both have to be taken into it.
+            # Converting only the centre turns the element about
+            # `Rotation * axis` instead of `axis`, which throws the ring out of
+            # its plane as soon as the base is rotated (it agrees on an
+            # identity rotation, which is why it went unnoticed).
+            local = npl.Rotation.inverted()
+            npl.rotate(local.multVec(center - trans),
+                       local.multVec(axis),
                        ycount * angle)
             placements.append(npl)
 

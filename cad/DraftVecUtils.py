@@ -185,11 +185,21 @@ def removeDoubles(vlist, precision=None):
 
 
 def isColinear(vlist, precision=None):
-    """True when every vector in the list lies on one line."""
+    """True when every vector in the list lies on one line.
+
+    Compares the ANGLE between `vlist[1] - vlist[0]` and each later
+    `v - vlist[0]` with 0 and pi, as upstream does. Testing the cross product
+    against zero instead makes the answer depend on the size of the drawing:
+    three points 1e-4 apart at a right angle have a cross product that rounds
+    to zero, and two nearly parallel segments a few metres long do not.
+    """
     if len(vlist) < 3:
         return True
-    base = vlist[1].sub(vlist[0])
+    if precision is None:
+        precision = PRECISION
+    first = vlist[1].sub(vlist[0])
     for v in vlist[2:]:
-        if not isNull(base.cross(v.sub(vlist[0])), precision):
+        ang = round(abs(angle(first, v.sub(vlist[0]))), precision)
+        if ang != 0 and ang != round(math.pi, precision):
             return False
     return True
