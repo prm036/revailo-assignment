@@ -4,8 +4,8 @@ Both assessments are finished to the behaviour in the brief, and both suites are
 
 | | Tests before | Tests after | Supplied tests changed | Baseline commit |
 |---|---|---|---|---|
-| A: takeoff engine (`takeoff/`) | 98 | **161, all green** | none | `cce91f3` |
-| B: Draft placement (`cad/`) | 75 | **145, all green** | none (stand-ins untouched as well) | `cce91f3` |
+| A: takeoff engine (`takeoff/`) | 98 | **173, all green** | none | `cce91f3` |
+| B: Draft placement (`cad/`) | 75 | **152, all green** | none (stand-ins untouched as well) | `cce91f3` |
 
 To run: `cd takeoff && npm test` (Node ≥ 20) and `cd cad && python3 run_tests.py`.
 
@@ -176,17 +176,20 @@ Grouped by intent; see `git log` (8 feature/fix commits on top of the baseline).
   * A's supplied tests never exercised the recalibrate fast path, the ratio door, snapshots after a rescale, unscaled sheets, edge pastes, or any height behaviour beyond a basic wall.
   * B's supplied tests are all on identity placements. They never covered empty arrays, dependency change-tracking, reopen, cancel or commit fidelity, undo, or groups in a preview.
 * **Tests I added:**
-  * **A** (63 tests):
+  * **A** (75 tests):
     * `defects.test.js` (20): one per F-finding with a hand-derived value. It also includes "recalibrate there and back gives a byte-identical report" and "1:R label == 1:R imported for every standard R".
     * `wall-height.test.js` (29): one or more per brief bullet. After each scenario an `assertCoherent` helper checks every wall's area == LF × resolved height, and that the API, readout, CSV and breakdown all quote the same height and source. That makes the brief's "a report that quotes one height and an area computed from another is a bug" an executable invariant.
     * `review.test.js` (14): R1–R6.
-  * **B** (70 tests):
+    * `e2e-workflow.test.js` (12 sequential steps): one estimator session on the shipped demo through the agent tool surface. It covers set own heights (0 and 11.5) → condition 9→10 ft → the CSV → save/JSON/load → recalibrate there and back → duplicate → reassign → clear → an older-build file → bad input → metric. Every number is worked by hand from the demo's 40.8 / 30.8 / 23.8 LF walls.
+  * **B** (77 tests):
     * `test_defects.py` (28).
     * `test_preview_contract.py` (26): every owed behaviour is checked by comparing the *whole document* (every property, shape points, touched flags) with exact float equality. The scene has a non-identity base rotation and downstream arrays. It includes 200 back-and-forth drags then `move(0)` → bit-identical, and the preview matching the real `move`/`rotate`/`scale` in a twin document.
     * `test_review.py` (16).
+    * `test_e2e.py` (7): one whole interactive session on a non-identity scene with three arrays downstream. It covers a 100-step drag → zero move, rotate and scale → cancel → commit → twin-document `rotate()` → undo, plus group == [group] == [child], an array scale preview == `scale()`, an open outer transaction kept, and derived state after zero counts, zero spacing and `Base=None`.
   * **Baseline check:**
     * **A:** all 20 of `defects.test.js` fail on baseline numbers. The wall-height file can't import on baseline (`wallHeight` didn't exist).
-    * **B:** 21/28 + 16/26 fail on baseline, and 10/16 review tests fail on the pre-review code. The ones that pass on baseline are deliberate "keep doing this" pins, such as the polar global-centre frame.
+    * **B:** 21/28 + 16/26 fail on baseline, and 10/16 review tests fail on the pre-review code.
+    * **End-to-end files:** run against the baseline, 11/12 takeoff steps fail and 6/7 cad tests fail. The takeoff steps share one session, so some of those failures cascade from step 1; steps 6 (ratio scale) and 10 (input validation) fail independently. The ones that pass on baseline are deliberate "keep doing this" pins, such as the polar global-centre frame.
 * **Manual experiments:** the demo projects in both packages, and a separate black-box check through public APIs only.
   * **A:** three walls (follow / 0 / 12 ft) → save → JSON → load → condition 9→10 ft → clear → paste onto a 1/4" sheet.
   * **B:** on a non-identity base with three downstream arrays, preview-drag-rotate then commit vs a direct `rotate()` in a twin doc → identical, then undo == before. Cancel restores and leaves the undo stack unchanged.
@@ -293,7 +296,7 @@ All of this work was done unattended overnight by Claude (Claude Code) agents. O
 
 ## Anything else
 
-* **Node** wasn't on `PATH` on the machine this was done on. The JS suite was run with a bundled Node 24.
+* **Toolchain:** verified with Homebrew Node 26.14 / npm 11.21 (`npm test`) and Python 3.14. The JS suite also passed earlier under Node 24.
 * **A, for a new maintainer:** `wallHeight()` is the only place a wall's height may be derived. Anything new that reports a wall should call it, and the `assertCoherent` helper in `wall-height.test.js` will catch a report that doesn't.
 * **B, for a new maintainer:** know which composition each `Placement` method performs (`comp=True` = left = global). The circular array (`comp=False`) and the polar array (explicit global left-multiplication) are both correct and look inconsistent. Tests pin both.
 * **B:** in the stand-in, `_snapshot`/`copyObject` share `Shape` objects by reference. It's harmless because every read re-stamps the placement, but it will surprise someone.

@@ -11,7 +11,7 @@ so you can check them in the morning. Engineering detail for each assessment liv
 |---|---|---|---|
 | P1 | There is no root `README.md`, so I started from `task-specification.md` plus `takeoff/README.md` and `cad/README.md`. | Stop and ask. | The two sub-READMEs plus the spec are clearly the intended entry points. You were asleep, and stopping would have cost the night. |
 | P2 | I treated `takeoff/` as the spec's `assessment_opentakeoff` and `cad/` as `assessment_freecad`. | — | Their READMEs and contents match the spec's descriptions exactly. |
-| P3 | Node is not on `PATH`, so I ran the JS suite with the Node 24 runtime bundled inside another app (`~/Library/Application Support/Codex/.../runtime/bin/node`). I installed nothing. | Install Node via Homebrew. | That would have been a system change you didn't ask for. The package needs Node ≥ 20 and nothing else, and v24 satisfies that. **To reproduce: install Node ≥ 20 and run `npm test` in `takeoff/`.** |
+| P3 | Node is not on `PATH`, so I ran the JS suite with the Node 24 runtime bundled inside another app (`~/Library/Application Support/Codex/.../runtime/bin/node`). I installed nothing. | Install Node via Homebrew. | That would have been a system change you didn't ask for. The package needs Node ≥ 20 and nothing else, and v24 satisfies that. **Update:** you have since installed Node 26.14 (Homebrew), and everything was re-verified with `npm test`. |
 | P4 | I ran `git init` and made a baseline commit of the files exactly as received before changing anything. | Work without version control. | Every change is now reviewable as a diff against `cce91f3`. You asked for incremental commits, which also needs a repo. |
 | P5 | One implementation agent per assessment, run in parallel, each committing only its own directory. A separate fresh agent then reviewed each result adversarially, and I spot-checked the key diffs (the height resolver, the migration, the preview session) and ran my own end-to-end checks. | A single agent doing both one after the other. | The two codebases are independent (JS vs Python), so running them in parallel halves the wall-clock time. An independent reviewer catches what the author can't see. |
 | P6 | Baseline: takeoff has 98/98 tests passing and cad has 75/75. Both suites must stay green. | — | The spec requires it. |
@@ -21,7 +21,7 @@ so you can check them in the morning. Engineering detail for each assessment liv
 
 ## Verification I did myself (beyond the agents)
 
-- I re-ran both suites: takeoff **161/161** and cad **145/145** pass. A `git diff` confirms that the supplied tests and the stand-ins are unchanged.
+- I re-ran both suites with Homebrew Node 26 / npm 11 and Python 3.14: takeoff **173/173** and cad **152/152** pass, including the end-to-end tests added in the morning pass (below). A `git diff` confirms that the supplied tests and the stand-ins are unchanged.
 - **Takeoff, end-to-end through public exports.** I used three walls of 54.4 LF each: one following its condition, one with a stated 0, and one with a stated 12 ft. The sequence was save → JSON → load → change the condition from 9 to 10 ft → clear the 0 → paste onto a 1/4" sheet. Every area equals LF × the expected height by hand. The stated heights ignored the condition change. "Cleared" removed `height_ft` (it didn't set it to 0). The paste halved the length to 27.2 LF and kept height 0.
 - **CAD.** On a base with a non-identity rotation and three downstream arrays, I previewed a drag through 10°, 80°, −45°, 0° and 30°, then committed:
   - The committed state is identical to what was shown, and string-identical to a direct `rotate()` in a twin document.
@@ -60,7 +60,22 @@ so you can check them in the morning. Engineering detail for each assessment liv
 
 ## Things I did not do
 
-- I didn't push anywhere or create a remote. The repo is local only (`git log` shows 12 commits on top of the baseline).
-- I didn't install Node. See P3.
+- I didn't push anywhere or create a remote. The repo is local only (`git log` shows the commits on top of the baseline).
+- I didn't install Node myself; you did (see P3).
 - I didn't change any stand-in or supplied test.
 - Nobody has read the code by hand. Before the live review, read the diffs for `takeoff/src/document.js` (the migration) and `cad/draftkit/draftfunctions/preview.py`. These are the two most likely "walk me through this" changes.
+
+## Morning pass: end-to-end with the real toolchain
+
+After you installed Node, I re-ran everything and drove both systems end to end through their public surfaces, with every expected number worked out by hand.
+
+- **Takeoff:** `npm test` passes. Regenerating the demo fixture gives a byte-identical file. A 12-step estimator session runs on the shipped demo through the agent API:
+  - set own heights (0 and 11.5 ft), then change the condition height from 9 to 10 ft;
+  - CSV export, then save → JSON → load;
+  - recalibrate there and back, duplicate, reassign, clear;
+  - load a file from an older build, feed it bad input, and use metric units.
+
+  Every number matched. For example, the P-2 walls total 762.2 SF, which is 800.31 with 5% waste.
+- **CAD:** the suite and every test module on its own pass. The demo scene matches a hand count (circular array: 1 + 7 + 14 = 22 elements). The 7-part interactive session on a non-identity scene with three arrays downstream passes with exact whole-document equality.
+- **Nothing was wrong, so no code changed.** I turned the two scripts into permanent tests (`takeoff/test/e2e-workflow.test.js` and `cad/tests/test_e2e.py`) so the whole workflow stays pinned. Both fail against the code as received (11/12 and 6/7).
+- Two failures along the way were bugs in my own throwaway scripts, not the product. One called `isTouched` as a method when it is a property in the stand-in kernel. The other cut a file at the wrong place in a test harness. Both were fixed in the scripts.
