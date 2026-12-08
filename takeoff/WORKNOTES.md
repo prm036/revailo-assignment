@@ -9,7 +9,7 @@
 
 The per-wall height feature was only partly built. A stated height of 0 silently fell back to the condition's height. `height_source` was never saved. Clearing a height wrote `0`. Every report (readout, CSV, API, breakdown) quoted a height that could differ from the one the area was priced at.
 
-**What I did.** I fixed 13 pre-existing defects (F1 to F13, all proved first; F14 is the feature). I finished the feature against every bullet in the brief and decided how records from older builds migrate. I added 49 tests, every one written against a hand-worked number or a contract. All 98 supplied tests pass unchanged; **147 in total, all green.**
+**What I did.** I fixed 13 pre-existing defects (F1 to F13, all proved first; F14 is the feature). I finished the feature against every bullet in the brief and decided how records from older builds migrate. I added 49 tests, every one written against a hand-worked number or a contract. All 98 supplied tests pass unchanged; **147 in total, all green** (161 after the independent review pass; see "Review pass" at the end).
 
 **Where it stands.** The feature is shippable as far as I can test it. Four judgement calls need a product owner; they're under Unresolved and Assumptions.
 
@@ -179,15 +179,20 @@ Each finding was reproduced with a script before I changed anything. The scripts
 
 ## Unresolved
 
-1. **Negative floor SF.** Deducts larger than the floor give `floor_sf: -30` (repro). That is an impossible number, but clamping would hide a data error. Next step: decide between a warning and a clamp, and surface it in the report (about 1 h).
-2. **Materials are computed from the measured quantity, not the waste-adjusted one.** 240 SF measured with 10% waste orders 264 SF, but adhesive is computed at 240/250, which rounds up to 1 gal. Computed at 264/250 it would be 2 gal. That is correct if waste is offcut and only installed area gets adhesive, and wrong otherwise. **Needs a product decision**; I didn't change it (30 min once decided).
-3. **By-sheet material rows round up per sheet**, so they can sum to more than the condition row (two sheets of 10 SF: 1 + 1 gal against 1 gal). That is presentational; document it or drop materials from by-sheet rows (30 min).
-4. **A condition with no `height_ft`** prices its following walls at 0 SF, reported honestly as "0.00 ft, condition height". You could argue those walls should be "not measured" instead. I left it alone because it would change existing numbers (1 h plus a decision).
+(Items 1, 4 and 8 of the original list were fixed in the review pass below; 2, 3 and 7 were ruled not defects there.)
+
+1. ~~Negative floor SF~~ - fixed in the review pass (clamp at 0 + row warning).
+2. **Materials come off the measured quantity, not the waste-adjusted one** - ruled intended (the brief says materials "come off the measured quantity"). Kept as a note for the product owner only.
+3. **By-sheet material rows round up per sheet**, so they can sum to more than the condition row - ruled not a defect (each row is what that sheet alone needs in whole units); order from the condition row.
+4. ~~A condition with no `height_ft`~~ - fixed in the review pass (length measured, area absent, height reported as none).
 5. **Forward compatibility:** an older build opening a new file re-prices a stated-0 wall at the condition's height. Mitigation would be a schema bump or a sentinel; needs a team decision.
 6. **`"1 1/2\" = 1'-0\""` (space instead of hyphen)** is declined (null), not misread. Safe, but an estimator has to retype it (30 min to accept).
-7. **Rounding:** pricing uses `toFixed(2)` (1.005 becomes 1.00) while the roll-up uses `round2` (1.005 becomes 1.01). That is a cent-level inconsistency; unify on one helper (30 min plus a fixture re-check).
-8. **Orphans:** shapes whose `condition_id` is not in the document are silently left out of every roll-up. A load note would help (30 min).
+7. **Rounding** (`toFixed(2)` in pricing vs `round2` in the roll-up) - ruled not a defect: the roll-up only ever sums the already-rounded caches, so no quantity is rounded both ways on any surface. Unifying is hygiene.
+8. ~~Orphans~~ - load now notes each one; they are still not in any total until reassigned (`reassign_measurement` works on them).
 9. **No API op for paste across sheets**, only the library function (30 min).
+10. **Legacy fake zeros.** A file written by the pre-F4 build can carry `{area_sf: 0, perimeter_lf: 0}` for shapes drawn before the sheet was scaled. Those are now indistinguishable from measured zeros and are never healed (carried numbers are not moved). A load-time check "dimensional shape, cached 0/0, sheet now scaled, geometry non-degenerate" could heal them; needs a decision because it moves a carried number.
+11. **A legacy wall that carried 0 SF** with no source: the old build's `needsMetrics` (`!c.area_sf`) re-priced it on every load, so the operator of that build saw LF x height, not 0. This build keeps the carried 0 (the brief's "quantities it already carried"). Defensible either way; flagged.
+12. **Sheets loaded with missing `dims`** become `{w: 0, h: 0}`, and anything priced against them is a measured 0. Not reachable through the API; rare in files.
 
 ---
 
@@ -220,7 +225,8 @@ Each finding was reproduced with a script before I changed anything. The scripts
 | Older files load without numbers moving | High that numbers don't move (computed untouched, roll-up equality tested) | |
 | Older files: the *interpretation* is right | Moderate | Depends on the older pricer being `own \|\| cond`, which the code in this repo shows. I haven't seen a build older than the partial one. |
 | F4 unscaled = `{}` has no side effects elsewhere | Moderate-High | All in-repo consumers checked; the canvas/UI (not in repo) might render `{}` differently. |
-| No other quantity defects remain | Moderate | I audited every module, but the private suite may probe boundaries I judged acceptable (Unresolved 1 to 4). |
+| No other quantity defects remain | Moderate | Audited twice (author + independent review pass). The review pass still found five (R1-R5). Remaining judgement calls: Unresolved 5, 10-12. |
+| Condition-with-no-height walls as "area not measured" | Moderate | Follows the brief's absent-is-not-zero rule and F4's precedent; roll-up totals unchanged. A private test expecting `area_sf: 0` there would disagree. |
 
 ---
 
@@ -239,3 +245,35 @@ Each finding was reproduced with a script before I changed anything. The scripts
 | Append a CSV column instead of changing the Height column's meaning alone | No source column | The brief requires saying where the height came from; headers are append-only. |
 | Didn't change materials or waste, negative floor, or condition-without-height | Fix them | Each is a product decision with a plausible current reading; changing any of them moves numbers people order from. Documented in Unresolved. |
 | Added `reassign_measurement` to the API | Leave it library-only | The brief lists "moved to another condition" among the behaviours the tool surface should honour; it's cheap and tested. |
+
+---
+
+## Review pass (independent reviewer)
+
+Done after commits 86406b7..3fbc0bc, against baseline `cce91f3` (extracted with `git archive` into a scratch dir; no worktree).
+
+### What I verified, and how
+* **F1-F12:** copied `test/defects.test.js` into the baseline tree and ran it: all 20 fail there, each on the numeric assertion (not on an import error) - e.g. imported 1:50 = 0.05787 vs 0.02894; rescale 400 vs 800 SF; snapshot 598.4 vs 149.6 SF; edge-duplicate voided floor 260.61 vs 336 SF. Confirmed. (`wall-height.test.js` cannot run on the baseline at all - it imports `wallHeight`, which did not exist - so the "26 of 29 fail" figure was measured some other way; not material.)
+* **Feature bullets, black-box through `Session`/`index.js`:** set wall heights 0 / 12, save -> `JSON.stringify` -> `JSON.parse` -> `Session.load`: states, numbers and sources identical, zero notes, zero heals. Condition height to 0 then 10: followers re-price (0 then 408 / 238 SF), overrides untouched; `{height: null}` -> `UserError`. Copy a 0-height wall from 1/8" to 1/4": length 40.8 -> 20.4 LF, height 0 kept, also through a JSON-serialised clipboard. Duplicate keeps override 0. Reassign: override 0 stays 0 on a 14 ft condition; a follower takes 14 ft. Recalibrate 1/8" -> 1/4" -> 1/8": override 0 / 12 kept, report byte-identical after the round trip. Metric: 2.4 m -> 7.874 ft, CSV shows 2.4 m / 7.32 m2. Legacy (sources stripped, own 12 priced at 12, own 0 priced at 9, own 0 priced at 0): roll-up identical to the raw file's, one note for the ambiguous wall. All as claimed.
+* **Their open items:** ruled below.
+
+### What I found and fixed (tests in `test/review.test.js`, written failing first)
+* **R1. Negative floor area (their Unresolved 1).** Floor 100, deducts 130: baseline and their build gave `floor_sf -30`, `total_sf_net -33`, `sy_net -3.67` - and with 270 SF of walls on the condition `total_sf` was **240**: the over-deduct ate the wall area. Fixed: floor clamps at 0 per row (condition and by-sheet), and the row gains `warnings: ["Deducts exceed floor area by 30 SF ..."]` (key omitted when empty, so ordinary rows are unchanged). Evidence of intent: `geometry.ringWithVoidsMetrics` "Floors at 0 so a degenerate hole set can never hand back negative area"; the brief: impossible numbers are defects. The warning keeps the data error visible rather than burying it.
+* **R2. Materials of `-0`.** Any rounded material on a zero (or clamped) basis was `Math.ceil(-1e-9) = -0`; `(-0).toLocaleString()` renders "-0" and `deepStrictEqual(qty, 0)` fails. Fixed (`+ 0`).
+* **R3. A condition with no height priced walls at a measured 0 and quoted "0.00 ft" (their Unresolved 4).** Ruled a defect: "absent is not zero" is the brief's central rule, and F4 already settled the same question for unscaled sheets. Now `wallHeight` returns `height_ft: null` for a condition with no (or an unusable) height; `priceShape` writes the measured length but no `area_sf`; readout says "wall area not measured (30.00 LF, no height: condition has none)"; CSV Height and Wall cells are blank; API `height_ft: null`; breakdown `h`/`sf` null; the roll-up row warns how many walls have no area. A condition height of **0** is still a stated 0 (0 SF). Roll-up totals do not move (0 either way); loaded files keep their carried caches.
+* **R4. Orphans silently dropped (their Unresolved 8).** A 5000 SF floor whose condition was missing loaded with no note and vanished from every total. Load now names each one. A `null` shape/condition entry used to crash the loader (`pick(null)`); it is now reported.
+* **R5. `commit_measurement` accepted unmeasurable vertices.** `[[0,0],[1,0],["x",1]]` stored `{area_sf: NaN, perimeter_lf: NaN}` (saved as `null`, then healed to NaN again on every load). Off-sheet vertices (`[5,5]`) measured off the drawing. Now a `UserError`: every vertex must be a pair of finite numbers in 0..1.
+* **R6. Breakdown fabricated zeros.** `measurementBreakdown` used `perimeter_lf || 0` and `area_sf ?? lf * h` - an unscaled wall read 0 LF / 0 SF, and the fallback re-measured despite the function's "never re-measures" contract. Now it reports the stored cache, `null` where nothing was measured.
+
+### Rulings on the open items
+| Item | Ruling | Evidence |
+|---|---|---|
+| a. Negative floor | **Defect, fixed (R1)** | Impossible number; geometry's own floor-at-0 rule; it also reduced wall SF through `total`. |
+| b. Materials off measured, not waste-adjusted | **Not a defect** | Brief: "the supporting materials that come off the measured quantity". `basis_qty` is labelled as the measured basis; `_net` is documented as waste-adjusted and is deliberately not the material basis. |
+| c. By-sheet material rows round up per sheet | **Not a defect (presentation)** | Each by-sheet row answers "what does this sheet need in whole units", which is ceil per sheet. The condition row is the order quantity. |
+| d. No-height condition priced at 0 | **Defect, fixed (R3)** | Absent is not zero; same reasoning as F4. |
+| e. Orphans | **Defect (silent), fixed as a load note (R4)** | A quantity disappearing from the order without a word. I did not invent an "unassigned" report row (report shape change; product call). |
+| f. toFixed vs round2 | **Not a defect** | The roll-up sums the 2dp caches; it never re-rounds a raw value that another surface rounded differently. |
+
+### Tests
+161 total, all green (98 supplied, 20 defects, 29 wall-height, 14 review). No existing test changed.
