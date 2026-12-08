@@ -48,23 +48,32 @@
 //   origin        ShapeOrigin
 //
 // ---------------------------------------------------------------------------
-// Wall height (in progress)
+// Wall height
 // ---------------------------------------------------------------------------
 // Walls used to be quantified at their condition's height and nothing else.
 // Estimators need a height per wall: a stair soffit is not the room, and a
 // wall that is measured for its length but not painted is a real thing an
-// estimator records.
+// estimator records (wall area 0, length still counts).
 //
 // The record carries two fields:
 //
 //   height_source: "condition"  the wall follows its condition's height and
 //                               re-flows when the condition's height changes.
-//                               `height_ft` is not meaningful in this state.
+//                               It carries NO `height_ft` (clearing removes
+//                               it; it is never zeroed).
 //   height_source: "override"   the wall states its own height in `height_ft`
-//                               and the condition's height does not reach it.
+//                               -- any finite number >= 0, and 0 is a height,
+//                               never "use the condition's" -- and the
+//                               condition's height does not reach it.
 //
-// A shape written before these fields existed carries neither; it means
-// "condition". See TASK_SPECIFICATION.md for the behaviour still owed.
+// `pricing.wallHeight(shape, cond)` is the ONE resolver; every report asks it
+// for the height and its source. A wall's own height is not measured off the
+// drawing: it travels unchanged through copy / paste (any scale) / duplicate
+// / reassign / recalibrate, while the length is re-measured.
+//
+// Saved files always state `height_source` on a wall. A wall with no source
+// was written by an older build; `document.js` (`migrateWallHeight`) decides
+// what it meant from what that build priced it at, without moving a number.
 //
 // ---------------------------------------------------------------------------
 // ShapeOrigin

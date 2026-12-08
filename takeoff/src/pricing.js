@@ -37,16 +37,45 @@ export function linearVerticalFt(shape, cond) {
 }
 
 /**
- * The height, in feet, that a wall (surface_area) measurement is quantified
- * at.
+ * The height a wall (surface_area) measurement is quantified at, and where
+ * that height came from. THE one resolver: pricing, the readout, the
+ * breakdown, the CSV wall schedule and the agent API all ask this, so no
+ * report can quote one height beside an area priced at another.
  *
- * A wall takes its condition's height by default. A wall may also carry a
- * height of its own -- see `height_ft` / `height_source` on the shape record
- * in `model.js`.
+ *   height_source "override"   the wall's own `height_ft`, zero included --
+ *                              a stated 0 is a wall measured for its length
+ *                              and not finished vertically, never "use the
+ *                              condition's"
+ *   height_source "condition"  the condition's `height_ft`, live; any
+ *                              `height_ft` on the shape is ignored
+ *   no height_source           an in-memory record built in code: a stated
+ *                              numeric `height_ft` (0 included) is its own
+ *                              height, an absent one follows the condition.
+ *                              (A record LOADED from a file never reaches
+ *                              here without a source -- `document.js`
+ *                              migrates older records explicitly.)
+ *
+ * An override whose `height_ft` is not a usable number (absent, negative,
+ * non-numeric) cannot be honoured, and reports itself as following the
+ * condition rather than inventing a height. A condition with no height gives
+ * 0 and says it came from the condition.
+ *
+ * @returns {{ height_ft: number, source: "condition" | "override" }}
  */
+export function wallHeight(shape, cond) {
+  const own = numOrNull(shape?.height_ft);
+  const src = shape?.height_source;
+  const usable = own !== null && own >= 0;
+  if (usable && (src === "override" || src === undefined || src === null)) {
+    return { height_ft: own, source: "override" };
+  }
+  const ch = numOrNull(cond?.height_ft);
+  return { height_ft: ch !== null && ch > 0 ? ch : 0, source: "condition" };
+}
+
+/** The height, in feet, a wall is quantified at. See `wallHeight`. */
 export function wallHeightFt(shape, cond) {
-  const own = Number(shape?.height_ft);
-  return own || Number(cond?.height_ft) || 0;
+  return wallHeight(shape, cond).height_ft;
 }
 
 /**
@@ -152,8 +181,10 @@ export function describeShape(shape, cond, fmt = {}) {
     case "deduct":
       return `${tag} - -${area} SF deduct`;
     case "surface_area": {
-      const h = (numOrNull(shape.height_ft) ?? Number(cond?.height_ft)) || 0;
-      return `${tag} - ${area} SF wall (${lf} LF x ${n2(h)} ft)`;
+      // the height the area was priced at, and whose it is
+      const { height_ft: h, source } = wallHeight(shape, cond);
+      const whose = source === "override" ? "wall's own height" : "condition height";
+      return `${tag} - ${area} SF wall (${lf} LF x ${n2(h)} ft, ${whose})`;
     }
     case "linear":
       return `${tag} - ${lf} LF${Number(c.area_sf) > 0 ? ` - ${area} SF border` : ""}`;

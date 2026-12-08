@@ -6,8 +6,24 @@
 // Every operation here returns NEW records; nothing mutates in place. The
 // caller owns the shape list.
 
-import { priceShape } from "./pricing.js";
+import { priceShape, wallHeight } from "./pricing.js";
 import { mintId } from "./model.js";
+import { numOrNull } from "./num.js";
+
+/**
+ * A wall's height state, as the fields that travel with it. A wall that
+ * states its own height carries `height_source: "override"` and its
+ * `height_ft` -- zero included, which a truthiness check would drop. A wall
+ * that follows its condition carries only the source: the condition it lands
+ * on supplies the height. Not measured off the drawing, so it never rescales.
+ */
+function wallHeightFields(shape) {
+  if (shape?.measure_role !== "surface_area") return {};
+  const { height_ft, source } = wallHeight(shape, null);
+  return source === "override"
+    ? { height_source: "override", height_ft }
+    : { height_source: "condition" };
+}
 
 /**
  * Lift a shape onto the clipboard. The clipboard entry is deliberately not a
@@ -22,7 +38,7 @@ export function copyShape(shape) {
     verts_norm_voids: (shape.verts_norm_voids || []).map((r) => r.map((v) => [...v])),
     label: shape.label,
     from_sheet: shape.sheet_id,
-    ...(shape.height_ft ? { height_ft: shape.height_ft } : {}),
+    ...wallHeightFields(shape),
     ...(shape.rise_ft != null ? { rise_ft: shape.rise_ft } : {}),
     ...(shape.drop_ft != null ? { drop_ft: shape.drop_ft } : {}),
   };
@@ -55,7 +71,10 @@ export function pasteShapes(clipboard, target, conditions, offset = 0.03) {
       verts_norm: verts,
       ...(voids.length ? { verts_norm_voids: voids } : {}),
       ...(entry.label ? { label: entry.label } : {}),
-      ...(entry.height_ft ? { height_ft: entry.height_ft } : {}),
+      // the wall's own height travels as stated (0 included); only the
+      // LENGTH is re-measured, against the target sheet's scale, below
+      ...(entry.height_source !== undefined ? { height_source: entry.height_source } : {}),
+      ...(entry.height_ft !== undefined && entry.height_ft !== null ? { height_ft: entry.height_ft } : {}),
       ...(entry.rise_ft != null ? { rise_ft: entry.rise_ft } : {}),
       ...(entry.drop_ft != null ? { drop_ft: entry.drop_ft } : {}),
       origin: { method: "manual", copied: true },
@@ -95,18 +114,26 @@ export function setWallHeight(shape, heightFt, sheet, cond) {
   if (shape.measure_role !== "surface_area") {
     throw new Error("Only a wall measurement carries a height.");
   }
-  const h = Number(heightFt);
-  if (!Number.isFinite(h) || h < 0) {
+  // numOrNull, not Number: Number(null) and Number("") are 0, and "no
+  // height given" must never become "a height of zero"
+  const h = numOrNull(heightFt);
+  if (h === null || h < 0) {
     throw new Error("A wall height must be a finite, non-negative number of feet.");
   }
   const next = { ...shape, height_ft: h, height_source: "override" };
   return { ...next, computed: priceShape(next, sheet.dims, sheet.feet_per_px, cond) };
 }
 
-/** Put a wall back on its condition's height. */
+/**
+ * Put a wall back on its condition's height. The wall's own `height_ft` is
+ * REMOVED, not zeroed: "no height of its own" and "a height of 0" are
+ * different states, and a leftover 0 is exactly what a later reader (or an
+ * older build opening the file) would mistake for a stated zero.
+ */
 export function clearWallHeight(shape, sheet, cond) {
   if (shape.measure_role !== "surface_area") return shape;
-  const next = { ...shape, height_ft: 0, height_source: "condition" };
+  const { height_ft: _dropped, ...rest } = shape;
+  const next = { ...rest, height_source: "condition" };
   return { ...next, computed: priceShape(next, sheet.dims, sheet.feet_per_px, cond) };
 }
 
@@ -115,8 +142,8 @@ export function clearWallHeight(shape, sheet, cond) {
  * it. Sheets are keyed by id so each wall reprices against its own scale.
  */
 export function changeConditionHeight(conditions, shapes, conditionId, heightFt, sheets) {
-  const h = Number(heightFt);
-  if (!Number.isFinite(h) || h < 0) {
+  const h = numOrNull(heightFt);
+  if (h === null || h < 0) {
     throw new Error("A condition height must be a finite, non-negative number of feet.");
   }
   const nextConditions = conditions.map((c) =>
@@ -128,6 +155,8 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
   const nextShapes = shapes.map((s) => {
     if (s.condition_id !== conditionId) return s;
     if (s.measure_role !== "surface_area") return s;
+    // a wall that states its own height is not reached by its condition's
+    if (wallHeight(s, null).source === "override") return s;
     const sheet = sheetById.get(s.sheet_id);
     if (!sheet || !sheet.feet_per_px) return s;
     return {
@@ -141,7 +170,9 @@ export function changeConditionHeight(conditions, shapes, conditionId, heightFt,
 
 /**
  * Move a measurement to a different condition. The measurement keeps its
- * geometry and its own stated values; what it inherits changes.
+ * geometry and its own stated values (a wall's own height, a run's own legs);
+ * what it inherits changes -- a wall that follows its condition now follows
+ * the new one.
  */
 export function reassignCondition(shape, conditionId, sheet, conditions) {
   const conds = new Map((conditions || []).map((c) => [c.id, c]));

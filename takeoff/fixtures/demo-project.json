@@ -271,6 +271,7 @@
         "perimeter_lf": 40.8
       },
       "label": "101 Lobby",
+      "height_source": "condition",
       "origin": {
         "method": "manual"
       }
@@ -295,6 +296,7 @@
         "perimeter_lf": 30.8
       },
       "label": "101 Lobby",
+      "height_source": "condition",
       "origin": {
         "method": "manual"
       }
@@ -319,6 +321,7 @@
         "perimeter_lf": 23.8
       },
       "label": "201 Stair",
+      "height_source": "condition",
       "origin": {
         "method": "manual"
       }

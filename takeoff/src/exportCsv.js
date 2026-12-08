@@ -5,6 +5,7 @@
 // system; the engine's internals stay in feet.
 
 import { round2 } from "./num.js";
+import { wallHeight } from "./pricing.js";
 import { areaVal, areaUnit, lenVal, lenUnit, heightVal, heightUnit } from "./units.js";
 
 /** RFC-4180 field escaping. */
@@ -51,18 +52,26 @@ export function wallScheduleToCsv(shapes, conditions, { units = "imperial" } = {
   const A = areaUnit(units);
   const L = lenUnit(units);
   const H = heightUnit(units);
-  const out = [row(["Sheet", "Finish", "Label", `Length ${L}`, `Height ${H}`, `Wall ${A}`])];
+  // "Height source" is APPENDED (headers are append-only): "condition" when
+  // the wall follows its condition, "wall" when it states its own height.
+  const out = [row([
+    "Sheet", "Finish", "Label", `Length ${L}`, `Height ${H}`, `Wall ${A}`, "Height source",
+  ])];
   for (const s of shapes || []) {
     if (s.measure_role !== "surface_area") continue;
     const cond = condById.get(s.condition_id);
     const c = s.computed || {};
+    // the height the area was priced at -- never the condition's when the
+    // wall states its own, and a stated 0 stays 0
+    const { height_ft, source } = wallHeight(s, cond);
     out.push(row([
       s.sheet_id,
       cond?.finish_tag || "",
       s.label || "",
       round2(lenVal(Number(c.perimeter_lf) || 0, units)),
-      round2(heightVal(Number(cond?.height_ft) || 0, units)),
+      round2(heightVal(height_ft, units)),
       round2(areaVal(Number(c.area_sf) || 0, units)),
+      source === "override" ? "wall" : "condition",
     ]));
   }
   return out.join("\n");

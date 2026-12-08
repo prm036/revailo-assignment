@@ -8,10 +8,13 @@
 //   1. Round-tripping must not change a number. Save then load then roll up
 //      has to produce exactly what rolling up produced before the save.
 //   2. A file written by an older build must load without its quantities
-//      moving. Fields gained since are absent, not wrong.
+//      moving. Fields gained since are absent, not wrong. (Walls: see
+//      `migrateWallHeight` for what an older record's height meant.)
 
 import { TAKEOFF_SCHEMA } from "./constants.js";
-import { priceShape, needsMetrics } from "./pricing.js";
+import { priceShape, needsMetrics, wallHeight } from "./pricing.js";
+import { numOrNull } from "./num.js";
+import { isHeightSource } from "./model.js";
 import { repairConditionMultipliers, describeMultiplierRepair } from "./multiplier.js";
 import { validateShape, validateCondition } from "./model.js";
 
@@ -24,9 +27,101 @@ const CONDITION_KEYS = [
 /** The shape keys a saved document carries. */
 const SHAPE_KEYS = [
   "id", "sheet_id", "condition_id", "measure_role", "verts_norm",
-  "verts_norm_voids", "computed", "label", "height_ft", "rise_ft", "drop_ft",
-  "cuts_shape_id", "origin",
+  "verts_norm_voids", "computed", "label", "height_ft", "height_source",
+  "rise_ft", "drop_ft", "cuts_shape_id", "origin",
 ];
+
+/**
+ * A wall as it is WRITTEN: `height_source` always stated, `height_ft` only
+ * when the wall states its own height (0 included). A wall that follows its
+ * condition carries no `height_ft` at all, so nothing downstream -- this
+ * engine, an older build, someone else's tooling -- can read a leftover
+ * number as a stated height. Every wall a current build writes therefore has
+ * a source, which is what lets a load tell an older build's record apart.
+ */
+function shapeForSave(s) {
+  if (s.measure_role !== "surface_area") return pick(s, SHAPE_KEYS);
+  const { height_ft, source } = wallHeight(s, null);
+  const { height_ft: _old, ...rest } = s;
+  return pick(
+    { ...rest, height_source: source, ...(source === "override" ? { height_ft } : {}) },
+    SHAPE_KEYS,
+  );
+}
+
+/** Can the carried area be read as `lf x h`, allowing for the 2dp caches? */
+function carriedFits(computed, h) {
+  const lf = numOrNull(computed?.perimeter_lf);
+  const a = numOrNull(computed?.area_sf);
+  if (lf === null || a === null || lf <= 0) return null; // can't tell
+  return Math.abs(lf * h - a) <= 0.005 * h + 0.011;
+}
+
+/**
+ * Give a LOADED wall an explicit height state, without moving its numbers.
+ *
+ * A record with a valid `height_source` is from a current build and is taken
+ * at its word (a "condition" wall drops any stray `height_ft`).
+ *
+ * A record WITHOUT one was written by an older build. Those builds priced a
+ * wall at `Number(shape.height_ft) || condition height`: a positive own
+ * height won, and a 0 / absent / unusable one fell back to the condition. So
+ * that is what the record meant, and that is how it migrates -- which keeps
+ * the quantity it carries consistent with the height it will now report.
+ * The carried `computed` is evidence too: if it plainly fits the OTHER
+ * reading (an own 0 whose carried area is 0 at a non-zero condition height,
+ * or an own height the area was not priced at but the condition's was), the
+ * carried numbers win, because a load must not move a number. Anything the
+ * evidence cannot settle is reported in `notes`. `computed` is never touched.
+ */
+function migrateWallHeight(s, cond, notes) {
+  if (s.measure_role !== "surface_area") return s;
+  const where = `Wall ${s.id}${s.label ? ` (${s.label})` : ""}`;
+  const own = numOrNull(s.height_ft);
+  const condH = wallHeight({ height_source: "condition" }, cond).height_ft;
+  const asCondition = () => {
+    const { height_ft: _x, ...rest } = s;
+    return { ...rest, height_source: "condition" };
+  };
+  const asOverride = (h) => ({ ...s, height_ft: h, height_source: "override" });
+
+  if (s.height_source !== undefined && s.height_source !== null) {
+    if (!isHeightSource(s.height_source)) {
+      notes.push(`${where}: unknown height source ${JSON.stringify(s.height_source)} - read as an older record.`);
+      const { height_source: _bad, ...rest } = s;
+      return migrateWallHeight(rest, cond, notes);
+    }
+    if (s.height_source === "condition") return asCondition();
+    if (own !== null && own >= 0) return asOverride(own);
+    notes.push(`${where}: its own height ${JSON.stringify(s.height_ft)} is not a usable number - it now follows its condition (${condH} ft). Check its area.`);
+    return asCondition();
+  }
+
+  // -- an older build's record ----------------------------------------------
+  if (own === null && (s.height_ft === undefined || s.height_ft === null || s.height_ft === "")) {
+    return asCondition(); // the pre-feature shape: it always followed the condition
+  }
+  if (own !== null && own > 0) {
+    if (carriedFits(s.computed, own) === false && carriedFits(s.computed, condH) === true) {
+      notes.push(`${where}: carried ${own} ft but its area was priced at the condition's ${condH} ft - it follows the condition.`);
+      return asCondition();
+    }
+    if (carriedFits(s.computed, own) === false) {
+      notes.push(`${where}: its stored area does not match ${own} ft or the condition's ${condH} ft - kept as saved; re-measure to check.`);
+    }
+    return asOverride(own);
+  }
+  if (own === 0) {
+    if (condH > 0 && carriedFits(s.computed, 0) === true) {
+      return asOverride(0); // its carried area is 0: it was priced as an unfinished wall
+    }
+    if (condH === 0) return asCondition(); // both readings price at 0
+    notes.push(`${where}: saved with a height of 0, which the build that wrote it priced at the condition's height (${condH} ft). It still follows the condition; set its height to 0 if it is not finished vertically.`);
+    return asCondition();
+  }
+  notes.push(`${where}: its own height ${JSON.stringify(s.height_ft)} is not a usable number - it follows its condition (${condH} ft).`);
+  return asCondition();
+}
 
 const pick = (obj, keys) => {
   const out = {};
@@ -54,7 +149,7 @@ export function buildTakeoffDocument({
       ...(s.scale_confirmed === false ? { scale_confirmed: false } : {}),
     })),
     conditions: conditions.map((c) => pick(c, CONDITION_KEYS)),
-    shapes: shapes.map((s) => pick(s, SHAPE_KEYS)),
+    shapes: shapes.map(shapeForSave),
   };
 }
 
@@ -94,9 +189,16 @@ export function parseTakeoffDocument(raw) {
     if (errs.length) notes.push(`Condition ${c?.id}: ${errs.join("; ")}`);
   }
 
+  const condById = new Map(conditions.map((c) => [c?.id, c]));
   const shapes = [];
   for (const s of raw.shapes || []) {
-    const kept = pick(s, SHAPE_KEYS);
+    let kept = pick(s, SHAPE_KEYS);
+    // a wall's height state is settled BEFORE validation, so an unreadable
+    // height source costs the wall its own height (with a note), not the
+    // whole measurement and its quantity
+    if (kept && kept.measure_role === "surface_area") {
+      kept = migrateWallHeight(kept, condById.get(kept.condition_id), notes);
+    }
     const errs = validateShape(kept);
     if (errs.length) {
       notes.push(`Dropped a measurement: ${errs.join("; ")}`);

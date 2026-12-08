@@ -9,10 +9,12 @@
 //   - what an operation reports is what the canvas would show. If the two can
 //     disagree, the operation is wrong.
 
-import { priceShape, describeShape } from "./pricing.js";
+import { priceShape, describeShape, wallHeight } from "./pricing.js";
 import { repriceSheet } from "./recalibrate.js";
 import { rollUpConditions, rollUpBySheet, grandTotals } from "./rollup.js";
-import { setWallHeight, clearWallHeight, changeConditionHeight, duplicateShape } from "./editing.js";
+import {
+  setWallHeight, clearWallHeight, changeConditionHeight, duplicateShape, reassignCondition,
+} from "./editing.js";
 import { buildTakeoffDocument, parseTakeoffDocument, healDocument } from "./document.js";
 import { scaleFromLabel, scaleFromCalibration, scaleFromRatio, describeScale } from "./scale.js";
 import { mintId, isRole } from "./model.js";
@@ -122,6 +124,21 @@ export class Session {
         `A ${measure_role} needs at least ${MIN_VERTS[measure_role]} vertices in verts_norm.`,
       );
     }
+    // `height_ft` is internal FEET. Absent (undefined or null) means the wall
+    // follows its condition; any number >= 0 is its own height, 0 included.
+    let heightFields = {};
+    if (height_ft !== undefined && height_ft !== null) {
+      if (measure_role !== "surface_area") {
+        throw new UserError("Only a wall (surface_area) measurement carries a height.");
+      }
+      const h = numOrNull(height_ft);
+      if (h === null || h < 0) {
+        throw new UserError("height_ft must be a non-negative number of feet (0 allowed).");
+      }
+      heightFields = { height_ft: h, height_source: "override" };
+    } else if (measure_role === "surface_area") {
+      heightFields = { height_source: "condition" };
+    }
     const shape = {
       id: mintId("shp"),
       sheet_id,
@@ -129,36 +146,68 @@ export class Session {
       measure_role,
       verts_norm,
       ...(label ? { label } : {}),
-      ...(height_ft !== undefined ? { height_ft, height_source: "override" } : {}),
+      ...heightFields,
       origin: { method: "agent_v1", actor: "agent", reviewed: false },
     };
     shape.computed = priceShape(shape, sheet.dims, sheet.feet_per_px, cond);
     this.shapes.push(shape);
-    return { id: shape.id, computed: shape.computed };
+    return { id: shape.id, computed: shape.computed, ...this.#heightReport(shape) };
   }
 
   /**
-   * Set one wall's own height, in the project's display units.
+   * For a wall: the height its area was priced at, in feet, and whether that
+   * came from the condition or the wall. Empty for every other role.
+   */
+  #heightReport(shape) {
+    if (shape.measure_role !== "surface_area") return {};
+    const cond = this.conditions.find((c) => c.id === shape.condition_id);
+    const { height_ft, source } = wallHeight(shape, cond);
+    return { height_ft, height_source: source };
+  }
+
+  #wall(shape_id) {
+    const shape = this.shape(shape_id);
+    if (shape.measure_role !== "surface_area") {
+      throw new UserError(`Measurement "${shape_id}" is not a wall; only a wall carries a height.`);
+    }
+    return shape;
+  }
+
+  /**
+   * Set one wall's own height, in the project's display units. 0 is a
+   * height: the wall's length still counts, its wall area is zero.
    */
   set_measurement_height({ shape_id, height }) {
-    const shape = this.shape(shape_id);
+    const shape = this.#wall(shape_id);
     const sheet = this.sheet(shape.sheet_id);
     const cond = this.condition(shape.condition_id);
-    if (!height) throw new UserError("Provide a wall height.");
-    const feet = this.units === "metric" ? Number(height) / 0.3048 : Number(height);
+    const feet = heightArgToFeet(height, this.units, "a wall height");
     const next = setWallHeight(shape, feet, sheet, cond);
     this.shapes = this.shapes.map((s) => (s.id === shape_id ? next : s));
-    return { id: shape_id, computed: next.computed };
+    return { id: shape_id, computed: next.computed, ...this.#heightReport(next) };
   }
 
   /** Put a wall back on its condition's height. */
   clear_measurement_height({ shape_id }) {
-    const shape = this.shape(shape_id);
+    const shape = this.#wall(shape_id);
     const sheet = this.sheet(shape.sheet_id);
     const cond = this.condition(shape.condition_id);
     const next = clearWallHeight(shape, sheet, cond);
     this.shapes = this.shapes.map((s) => (s.id === shape_id ? next : s));
-    return { id: shape_id, computed: next.computed };
+    return { id: shape_id, computed: next.computed, ...this.#heightReport(next) };
+  }
+
+  /**
+   * Move a measurement to another condition. Its own stated values (a wall's
+   * own height) travel; what it inherits comes from the new condition.
+   */
+  reassign_measurement({ shape_id, condition_id }) {
+    const shape = this.shape(shape_id);
+    const sheet = this.sheet(shape.sheet_id);
+    this.condition(condition_id);
+    const next = reassignCondition(shape, condition_id, sheet, this.conditions);
+    this.shapes = this.shapes.map((s) => (s.id === shape_id ? next : s));
+    return { id: shape_id, condition_id, computed: next.computed, ...this.#heightReport(next) };
   }
 
   set_condition_height({ condition_id, height }) {
@@ -192,9 +241,9 @@ export class Session {
           measure_role: s.measure_role,
           label: s.label,
           computed: s.computed,
-          ...(s.measure_role === "surface_area"
-            ? { height_ft: Number(cond?.height_ft) || 0 }
-            : {}),
+          // the height the area was priced at and whose it is -- not the
+          // condition's height when the wall states its own
+          ...this.#heightReport(s),
           describe: describeShape(s, cond),
         };
       });
