@@ -2,7 +2,7 @@
 
 ## Summary
 
-When I picked it up the suite was green (75 tests), but `PreviewSession` didn't do what it's supposed to. It applied each new transformation on top of the last one. `commit` applied the transformation a second time. `cancel` restored placements but no derived state and left objects touched. A bare object skipped the group expansion that a list gets. Underneath it I found eleven defects that have nothing to do with the feature. The two that matter most are a placement-only shortcut that let an array keep a stale `PlacementList` after its base moved, and circular arrays that went out of plane for any rotated base. I fixed all eleven, finished the session around a document transaction, and added 54 tests: 28 regression tests and 26 contract tests. The suite is now **129 tests, all green**. All but four of the 28 regression tests and 16 of the 26 contract tests fail against the baseline (checked by running them on a `git archive` of the baseline). I didn't edit any stand-in (`FreeCAD.py`, `Part.py`).
+When I picked it up the suite was green (75 tests), but `PreviewSession` didn't do what it's supposed to. It applied each new transformation on top of the last one. `commit` applied the transformation a second time. `cancel` restored placements but no derived state and left objects touched. A bare object skipped the group expansion that a list gets. Underneath it I found eleven defects that have nothing to do with the feature. The two that matter most are a placement-only shortcut that let an array keep a stale `PlacementList` after its base moved, and circular arrays that went out of plane for any rotated base. I fixed all eleven, finished the session around a document transaction, and added 54 tests: 28 regression tests and 26 contract tests. The suite is now **129 tests, all green**. 21 of the 28 regression tests and 16 of the 26 contract tests fail against the baseline (checked by running them on a `git archive` of the baseline). I didn't edit any stand-in (`FreeCAD.py`, `Part.py`).
 
 Commits: `0cbe893` (defect fixes + `tests/test_defects.py`), `7b954c2` (PreviewSession + `tests/test_preview_contract.py`, `tests/_state.py`), plus a third commit for these notes.
 
@@ -110,10 +110,13 @@ Each finding has a reproduction. Expected values were worked out by hand or with
 ## Verification
 
 - **Supplied tests:** all 75 pass unchanged. They cover the kernel algebra, basic move, rotate and scale on identity placements, array counts and positions with identity base rotation, and the session's basic API. They don't cover non-identity frames for circular arrays, empty arrays, change tracking across dependencies, reopen, cancel or commit fidelity, undo, or groups in preview.
-- **`tests/test_defects.py`** (28 tests). One or more per finding F1–F12. Every expected value is a hand calculation or explicit algebra. Of the 28, 24 fail on the baseline. The 4 that pass on the baseline are deliberate pins:
+- **`tests/test_defects.py`** (28 tests). One or more per finding F1–F12. Every expected value is a hand calculation or explicit algebra. Of the 28, 21 fail on the baseline. The 7 that pass on the baseline are deliberate pins:
   - the polar global-centre composition;
   - `rotate` reading its centre globally on a rotated object (by hand, (10, 0) about (0, 5) by +90° gives (5, 15), at 135°);
   - Wire keeping the shortcut (shape object unchanged), so that F4's fix doesn't spread;
+  - an array with only its own placement changed still showing its placements;
+  - an array going from 0 elements back to N;
+  - a valid last edge of an open wire leaving point 0 alone;
   - a colinear doubling-back case.
 - **`tests/test_preview_contract.py`** (26 tests). Every owed behaviour is checked against `document_state()`, which compares every property of every object (shapes compared by their shown points, plus touched flags) with exact float equality. The scene has a base at a non-identity rotation, an ortho array and a polar array downstream with an off-origin centre, and a grouped wire rotated about (1, 1, 0). The checks:
   - 200 back-and-forth drags followed by `move(0)` return the document bit-identical;
