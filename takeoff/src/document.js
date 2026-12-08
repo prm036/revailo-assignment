@@ -78,7 +78,9 @@ function migrateWallHeight(s, cond, notes) {
   if (s.measure_role !== "surface_area") return s;
   const where = `Wall ${s.id}${s.label ? ` (${s.label})` : ""}`;
   const own = numOrNull(s.height_ft);
-  const condH = wallHeight({ height_source: "condition" }, cond).height_ft;
+  // what the older build priced a following wall at: a condition with no
+  // height gave 0 there (`|| 0`), and the evidence checks compare against that
+  const condH = wallHeight({ height_source: "condition" }, cond).height_ft ?? 0;
   const asCondition = () => {
     const { height_ft: _x, ...rest } = s;
     return { ...rest, height_source: "condition" };
@@ -124,6 +126,8 @@ function migrateWallHeight(s, cond, notes) {
 }
 
 const pick = (obj, keys) => {
+  // a null / non-object entry passes through so the validators can report it
+  if (!obj || typeof obj !== "object") return obj;
   const out = {};
   for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
   return out;
@@ -203,6 +207,12 @@ export function parseTakeoffDocument(raw) {
     if (errs.length) {
       notes.push(`Dropped a measurement: ${errs.join("; ")}`);
       continue;
+    }
+    if (!condById.has(kept.condition_id)) {
+      // kept (its geometry and numbers are the operator's), but it belongs to
+      // no condition, so it lands in no roll-up row: its quantity would vanish
+      // from every total without a word
+      notes.push(`Measurement ${kept.id}${kept.label ? ` (${kept.label})` : ""} belongs to condition "${kept.condition_id}", which is not in the file - it is not counted in any total. Reassign it.`);
     }
     shapes.push(kept);
   }

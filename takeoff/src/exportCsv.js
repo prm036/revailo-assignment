@@ -69,8 +69,9 @@ export function wallScheduleToCsv(shapes, conditions, { units = "imperial" } = {
       cond?.finish_tag || "",
       s.label || "",
       round2(lenVal(Number(c.perimeter_lf) || 0, units)),
-      round2(heightVal(height_ft, units)),
-      round2(areaVal(Number(c.area_sf) || 0, units)),
+      // a wall with no height has no height and no area: blank, not 0
+      height_ft === null ? "" : round2(heightVal(height_ft, units)),
+      c.area_sf == null && height_ft === null ? "" : round2(areaVal(Number(c.area_sf) || 0, units)),
       source === "override" ? "wall" : "condition",
     ]));
   }

@@ -61,6 +61,30 @@ export function rollUpConditions(conditions, shapes) {
     for (const s of cs) accumulateRole(acc, s);
 
     let { floor, wall, border, lf, ea } = acc;
+    // A floor cannot be less than nothing. Deducts that exceed the floor they
+    // come out of (a deduct traced on the wrong condition or sheet, a floor
+    // never traced) would otherwise hand back NEGATIVE square feet -- and pull
+    // the condition's wall and border area down with them through `total`.
+    // Same rule as a ring's voids (geometry.js): floor at 0, and say so,
+    // because the deduct that had nothing to come out of is a data error the
+    // estimator has to see rather than a number to bury.
+    const warnings = [];
+    if (floor < -0.005) {
+      warnings.push(
+        `Deducts exceed floor area by ${round2(-floor * mult)} SF - floor counted as 0 SF. Check the deducts on ${c.finish_tag || c.id}.`,
+      );
+    }
+    if (floor < 0) floor = 0;
+    // A wall whose length is measured but whose area is not (it follows a
+    // condition with no height) adds nothing to wall_sf -- not as a zero, but
+    // because there is no area yet. Say how many, or the total looks complete.
+    const noArea = cs.filter((s) => s.measure_role === "surface_area" &&
+      s.computed?.perimeter_lf != null && s.computed?.area_sf == null).length;
+    if (noArea) {
+      warnings.push(
+        `${noArea} wall measurement(s) have no height (neither their own nor the condition's) - their area is not in wall SF.`,
+      );
+    }
     floor *= mult;
     wall *= mult;
     border *= mult;
@@ -77,7 +101,8 @@ export function rollUpConditions(conditions, shapes) {
         const basisVal =
           m.basis === "linear" ? lf : m.basis === "count" ? ea : total;
         let qty = per > 0 ? basisVal / per : 0;
-        qty = m.round === false ? round2(qty) : Math.ceil(qty - 1e-9);
+        // `+ 0`: ceil of a hair below zero is -0, which renders as "-0"
+        qty = (m.round === false ? round2(qty) : Math.ceil(qty - 1e-9)) + 0;
         return {
           name: m.name,
           unit: m.unit || "",
@@ -113,6 +138,7 @@ export function rollUpConditions(conditions, shapes) {
       total_sf_net: round2(total * w),
       sy_net: round2((total * w) / 9),
       materials,
+      ...(warnings.length ? { warnings } : {}),
     };
   });
 }
@@ -165,17 +191,20 @@ export function measurementBreakdown(shapes, conditionId, cond) {
       const vert = Number(c.vertical_lf) || 0;
       rows.push({
         n: rows.length + 1, id: s.id, role: "linear",
-        lf: c.perimeter_lf || 0, h: 0, sf: 0,
+        // `?? null`: a run with no cached length was not measured (no scale)
+        lf: c.perimeter_lf ?? null, h: 0, sf: 0,
         ...(vert > 0 ? { plan: Number(c.plan_lf) || 0, vert } : {}),
       });
     } else if (s.measure_role === "surface_area") {
-      const lf = c.perimeter_lf || 0;
+      const lf = c.perimeter_lf ?? null;
       // the height the stored area was priced at, from the one resolver --
       // a wall's own 0 is 0, not the condition's height
       const { height_ft: h, source } = wallHeight(s, cond);
       rows.push({
         n: rows.length + 1, id: s.id, role: "wall",
-        lf, h, h_source: source, sf: c.area_sf ?? lf * h,
+        // the STORED area (this function never re-measures): absent when the
+        // wall was not measured or has no height -- never a made-up 0
+        lf, h, h_source: source, sf: c.area_sf ?? null,
       });
     }
   }

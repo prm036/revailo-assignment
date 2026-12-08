@@ -57,10 +57,13 @@ export function linearVerticalFt(shape, cond) {
  *
  * An override whose `height_ft` is not a usable number (absent, negative,
  * non-numeric) cannot be honoured, and reports itself as following the
- * condition rather than inventing a height. A condition with no height gives
- * 0 and says it came from the condition.
+ * condition rather than inventing a height. A condition with NO height (absent
+ * or unusable) gives `height_ft: null`, not 0: a condition height of 0 is a
+ * stated height, a missing one is not, and quoting "0.00 ft" for it would
+ * substitute a zero for a gap. Such a wall measures its length but has no
+ * wall area until a height exists.
  *
- * @returns {{ height_ft: number, source: "condition" | "override" }}
+ * @returns {{ height_ft: number | null, source: "condition" | "override" }}
  */
 export function wallHeight(shape, cond) {
   const own = numOrNull(shape?.height_ft);
@@ -70,10 +73,10 @@ export function wallHeight(shape, cond) {
     return { height_ft: own, source: "override" };
   }
   const ch = numOrNull(cond?.height_ft);
-  return { height_ft: ch !== null && ch > 0 ? ch : 0, source: "condition" };
+  return { height_ft: ch !== null && ch >= 0 ? ch : null, source: "condition" };
 }
 
-/** The height, in feet, a wall is quantified at. See `wallHeight`. */
+/** The height, in feet, a wall is quantified at (null: none). See `wallHeight`. */
 export function wallHeightFt(shape, cond) {
   return wallHeight(shape, cond).height_ft;
 }
@@ -99,6 +102,9 @@ export function priceShape(shape, dims, feetPerPx, cond) {
   if (shape.measure_role === "surface_area") {
     const h = wallHeightFt(shape, cond);
     const LF = runLength(pts) * u;
+    // no height anywhere: the length is measured (the base still runs along
+    // it), the area is not -- an absent area, never a measured 0
+    if (h === null) return { perimeter_lf: +LF.toFixed(2) };
     return { area_sf: +(LF * h).toFixed(2), perimeter_lf: +LF.toFixed(2) };
   }
 
@@ -149,8 +155,10 @@ export function needsMetrics(shape) {
       return c.area_sf == null && n >= 3;
     case "surface_area":
       // `== null`, like every other role: a wall at a stated height of 0 has a
-      // measured area of 0, and that is a value, not a gap
-      return c.area_sf == null && n >= 2;
+      // measured area of 0, and that is a value, not a gap. A measured length
+      // with no area is a wall with no height to price at -- re-pricing it
+      // would not find one, so it is not a gap the heal can fill.
+      return c.area_sf == null && c.perimeter_lf == null && n >= 2;
     case "linear":
       return c.perimeter_lf == null && n >= 2;
     default:
@@ -168,7 +176,9 @@ export function describeShape(shape, cond, fmt = {}) {
   const c = shape.computed || {};
   // an unmeasured shape (no scale yet) says so rather than quoting 0.00
   const key = shape.measure_role === "count" ? null
-    : shape.measure_role === "linear" ? c.perimeter_lf : c.area_sf;
+    : shape.measure_role === "linear" ? c.perimeter_lf
+    : shape.measure_role === "surface_area" ? (c.area_sf ?? c.perimeter_lf)
+    : c.area_sf;
   if (shape.measure_role !== "count" && key == null) {
     return `${tag} - not measured (sheet has no scale)`;
   }
@@ -183,6 +193,11 @@ export function describeShape(shape, cond, fmt = {}) {
     case "surface_area": {
       // the height the area was priced at, and whose it is
       const { height_ft: h, source } = wallHeight(shape, cond);
+      if (h === null) {
+        // no height to quote; say so rather than "x 0.00 ft"
+        const sf = c.area_sf == null ? "wall area not measured" : `${area} SF wall`;
+        return `${tag} - ${sf} (${lf} LF, no height: condition has none)`;
+      }
       const whose = source === "override" ? "wall's own height" : "condition height";
       return `${tag} - ${area} SF wall (${lf} LF x ${n2(h)} ft, ${whose})`;
     }

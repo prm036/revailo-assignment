@@ -124,6 +124,13 @@ export class Session {
         `A ${measure_role} needs at least ${MIN_VERTS[measure_role]} vertices in verts_norm.`,
       );
     }
+    // verts_norm is 0..1 of the sheet frame. A vertex that is not a pair of
+    // finite numbers prices to NaN (stored, then saved as null); one off the
+    // sheet measures something that is not on the drawing.
+    const onSheet = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1;
+    if (!verts_norm.every((p) => Array.isArray(p) && p.length === 2 && onSheet(p[0]) && onSheet(p[1]))) {
+      throw new UserError("Every vertex in verts_norm must be an [x, y] pair of numbers from 0 to 1.");
+    }
     // `height_ft` is internal FEET. Absent (undefined or null) means the wall
     // follows its condition; any number >= 0 is its own height, 0 included.
     let heightFields = {};
