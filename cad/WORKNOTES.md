@@ -2,7 +2,7 @@
 
 ## Summary
 
-When I picked it up the suite was green (75 tests), but `PreviewSession` didn't do what it's supposed to. It applied each new transformation on top of the last one. `commit` applied the transformation a second time. `cancel` restored placements but no derived state and left objects touched. A bare object skipped the group expansion that a list gets. Underneath it I found eleven defects that have nothing to do with the feature. The two that matter most are a placement-only shortcut that let an array keep a stale `PlacementList` after its base moved, and circular arrays that went out of plane for any rotated base. I fixed all eleven, finished the session around a document transaction, and added 54 tests: 28 regression tests and 26 contract tests. The suite is now **129 tests, all green**. 21 of the 28 regression tests and 16 of the 26 contract tests fail against the baseline (checked by running them on a `git archive` of the baseline). I didn't edit any stand-in (`FreeCAD.py`, `Part.py`).
+When I picked it up the suite was green (75 tests), but `PreviewSession` didn't do what it's supposed to. It applied each new transformation on top of the last one. `commit` applied the transformation a second time. `cancel` restored placements but no derived state and left objects touched. A bare object skipped the group expansion that a list gets. Underneath it I found eleven defects that have nothing to do with the feature. The two that matter most are a placement-only shortcut that let an array keep a stale `PlacementList` after its base moved, and circular arrays that went out of plane for any rotated base. I fixed all eleven, finished the session around a document transaction, and added 54 tests: 28 regression tests and 26 contract tests. The suite was 129 tests after the first pass and is **145, all green** after the review pass (see the end of this file). 21 of the 28 regression tests and 16 of the 26 contract tests fail against the baseline (checked by running them on a `git archive` of the baseline). I didn't edit any stand-in (`FreeCAD.py`, `Part.py`).
 
 Commits: `0cbe893` (defect fixes + `tests/test_defects.py`), `7b954c2` (PreviewSession + `tests/test_preview_contract.py`, `tests/_state.py`), plus a third commit for these notes.
 
@@ -145,9 +145,11 @@ Each finding has a reproduction. Expected values were worked out by hand or with
 ## Unresolved
 
 - **Moving an array and its base together moves the elements twice.** This happens when both are selected, or via a group that holds both. The array's elements are `array.Placement * (derived from base.Placement)`. Upstream behaves the same way. `utils.filter_objects` has a docstring hinting that it should drop what "a modifier must not act on directly", and `utils.is_modification_allowed` exists but nothing calls it. I didn't change this, because dropping the base would make `move(base)` alone a no-op, which contradicts "an array whose base object moved". The team needs to decide whether to drop the base only when its array is also selected. About 1 hour including tests.
-- **An array with `Base = None`** returns early and keeps its stale shape and Count. Arguably it should publish an empty answer. 15 minutes once decided.
-- **`tan_distance = 0`** on a circular array raises `ZeroDivisionError`. It's a crash, not a silent wrong number. 10 minutes.
-- **A pre-existing open transaction is overwritten** when a session starts (a stand-in limitation). Options: refuse to start, or commit it first the way real FreeCAD does. 30 minutes.
+- ~~An array with `Base = None`~~, ~~`tan_distance = 0`~~, ~~a pre-existing open transaction is overwritten~~: fixed in the review pass (R1–R3 below).
+- **The double move (array + base)** stays as upstream has it; see ruling (d) in the review pass.
+- **A base deleted with `doc.removeObject`** leaves the array linking to it and untouched, so it keeps its elements. The stand-in doesn't break links on removal (real FreeCAD does), so this is outside draftkit.
+- **Undo, or another `openTransaction`, while a session is open** isn't guarded: either one takes over the session's transaction. Only a second *session* is handled (R4).
+- **Circular `Center` with `AxisReference`**: `Center` is an offset from the base (see Assumptions), but `AxisReference` overrides it with the reference's GLOBAL position, so a reference sitting on the base centres the rings one base-offset away. Upstream does the same. Not changed: I'm not sure enough of the intended meaning, and no test pins it.
 - **Stand-in observation:** `Document.copyObject`, `_snapshot` and `_restore` share `Shape` objects by reference. Every read re-stamps the placement, so it's harmless in practice, but a shape captured from one object and read after reading its copy will show the copy's placement. I didn't change it, because the stand-ins are given; my tests compare values captured at read time.
 - **`DraftVecUtils.rotate(u, 0)` returns `u` itself** (an alias). Upstream does the same and a supplied test pins it. Left alone.
 
@@ -168,7 +170,8 @@ Each finding has a reproduction. Expected values were worked out by hand or with
 | Empty-array publication (F1) | High | Directly observable; the round trip 0 → N tested |
 | F4 fix (no shortcut when dependencies exist) | High for correctness, Moderate for design | Always correct, but gives up the optimisation for arrays; a finer fix needs the document to tell proxies which dependencies changed |
 | Zero-count semantics for polar and circular | Moderate | Follows the brief, deviates from upstream |
-| Preview with frozen recomputes or nested transactions | Low | Not handled or tested |
+| Preview with frozen recomputes | Low | Not handled or tested |
+| Preview with a pre-existing transaction or a second session | High | Review pass, R3/R4, tested both ways |
 | No other defects in move and rotate | Moderate | Read line by line and pinned frames, but `move` and `rotate` have only the double-move-of-array+base question outstanding |
 
 ## Decisions log
@@ -186,3 +189,52 @@ Each finding has a reproduction. Expected values were worked out by hand or with
 ## AI and tools
 
 I did this work as an AI agent (Claude), unattended. Every finding was confirmed by a script run against the code, both before and after the fix. The regression tests were run against a `git archive` of the baseline to show that they fail there. I compared expected values from independent constructions, not from the code under test. I rejected a tempting "fix" to `filter_objects` that would drop array bases (see Unresolved), because it contradicts a stated behaviour.
+
+## Review pass (independent reviewer)
+
+### What I verified, and how
+- **Baseline-failure claims.** I copied `test_defects.py`, `test_preview_contract.py` and `_state.py` into a worktree at `cce91f3` and ran them: 37 fail (30 failures, 7 errors) = 21 + 16, as claimed. Every finding F1–F13 reproduces on the baseline.
+- **F3, the circular-array frame fix.** I checked it against my own construction, not theirs: a test point on the base, translated by `direction * rc`, then turned by Rodrigues' formula about the global point `base.Base + Center`. The base rotation was (1, 2, 0.5) at 50°, the axis (0.3, -0.2, 1) and Center (4, 1, -2). All 25 elements agree to 2e-14. Polar, with IntervalAxis and a 200° sweep, agrees with the same construction about a GLOBAL centre to 4e-15. The fix is right and doesn't over-reach: with an identity base rotation `local` is the identity, so nothing changes.
+- **get_type / get_real_name.** They now match upstream (`TypeId` fallback, strip only trailing digits) and their own docstrings. Nothing in draftkit compares against `"Group"`.
+- **Scale of 1 / groups in scale.** The early return for an exact factor of 1 is guarded by `== 1` per component, so any other factor runs the old formula. With copy, groups are recreated around the copies, as in move.
+- **PreviewSession, black-box.** I compared full documents: every property of every object, shapes by shown points and child count, touched flags, the proxies' `props_changed`, and both undo AND redo stacks. The scene has a rotated base, ortho, polar and circular arrays downstream, an array of an array, an array with `AxisReference`, and a grouped wire. All of these hold:
+  - move → rotate → scale → move(0) returns the document bit-identical;
+  - shown == committed;
+  - undo after commit gives the pre-session state, and a recompute after it changes nothing;
+  - redo after undo gives back the committed state;
+  - cancel restores everything, a recompute after it changes nothing, and the redo stack is kept;
+  - with a document left dirty before the session, cancel puts back the same pending state;
+  - single object, [object], group, [group] and nested groups all end in the same document;
+  - selections of [array], [base], [AxisReference object], [array-of-array, base] and [group] all work, and after each commit a forced full rebuild of every object equals the committed state;
+  - commit twice and set after commit both raise RuntimeError; cancel after commit is a no-op; an empty selection raises ValueError (pinned by a supplied test);
+  - a user edit plus recompute in the middle of a session is rolled back too by cancel.
+
+### What I found (all fixed, failing test first, `tests/test_review.py`)
+- **R1. A circular array with TangentialDistance 0 crashes the recompute.** `ZeroDivisionError` (also with RadialDistance = 0). The array stays touched and Count/PlacementList keep describing the old parameters.
+- **R2. An array with `Base = None`** keeps its old Count (6), PlacementList and shape after the recompute.
+- **R3. A session started while a transaction is open discards that transaction.** The caller's change can't be undone any more: with "Outer" open, then commit, `UndoNames` was `['Preview']`, not `['Outer', 'Preview']`. After a cancel, "Outer" was simply gone.
+- **R4. A second session on the same document takes over the first one's transaction.** The first one's cancel then aborts the second one's state, and its commit records the wrong step.
+- **R5. `session.scale(2)` made `Vector(2)` = (2, 0, 0).** That flattens Y and Z onto the centre. It's a trap in an API that is otherwise happy with plain numbers.
+
+### Fixes
+- R1: `circ_placements` gives a ring no copies when its circumference is 0 or the tangential distance is ≤ 0. If the spacing is the cause it warns (`_wrn`). The base circle remains, so Count is 1 and the derived properties agree with the shape. This is the answer a negative spacing already gave.
+- R2: `Array.execute` publishes an empty answer through `buildShape(obj, Placement, [])` when there is no Base.
+- R3: the session calls `commitTransaction()` (a no-op when nothing is open) before `openTransaction`. That is what FreeCAD's own `openTransaction` does with an active transaction. It uses only the public API.
+- R4: preview.py keeps one open session per document (a `WeakKeyDictionary`). A new session cancels an unfinished predecessor. It doesn't raise, so "open two sessions and compare" still works.
+- R5: a numeric factor becomes `Vector(f, f, f)`.
+
+### Rulings
+- **(a) Spacing 0.** The brief's "a computed zero is an answer" means the derived properties must state whatever was derived, and a crash states nothing. No finite number of copies sits 0 apart, so the ring is unpopulated, which is consistent with negative spacing, plus a warning so it isn't silent. Count = 1 (the base circle). Raising would leave stale derived state, which is exactly what the brief forbids.
+- **(b) Base removed.** It's a defect under "after ANY recompute they must describe the shape actually shown". Fixed for `Base = None`. `removeObject` without breaking the link is a stand-in matter (see Unresolved).
+- **(c) Pre-existing transaction.** It is NOT just a stand-in limitation. The session is what opens the transaction, so the session decides what happens to one already open. Silently dropping an undo step is data loss. Fixed by committing first (FreeCAD semantics). Nesting was rejected: the stand-in has one slot, and a nested step that ends up below its parent on the undo stack would undo out of order.
+- **(d) Array + base moved together → elements move twice.** KEEP. The array's elements are `array.Placement * f(base.Placement)` by definition, so transforming both inputs composes twice. Upstream does this; the preview equals the immediate commands, which do it too. The brief only owes "an array whose base moved" and "an array that was itself moved", both of which work and are tested. Dropping one of them is not a rigid motion for every transform: dropping the array leaves an ortho grid axis-aligned under a rotation, and dropping the base leaves the base object behind. F4 (stale list when both change in one recompute) is reachable only through this path, which suggests it is expected to exist. It's a product decision, still flagged.
+- **(e) Zero count → no elements.** AGREE. Returning the base for `NumberPolar = 0` reports Count 1 for a request of 0, which is a quietly substituted number. `NumberCircles` says the base counts as one circle, so 0 circles means no base.
+- **(f) Arrays always rebuild.** AGREE. During a recompute the base has already been purged by the time the array runs, so the proxy can't tell whether a dependency changed. Refusing the shortcut is the only proxy-local fix that is always right, and the shape placement is stamped on read anyway, so the shortcut only ever saved time. The cost is speed only. Wire still skips.
+
+### Tests
+`tests/test_review.py`: 16 tests. 10 fail on the pre-review code (`aa11153`): R1 ×4, R2 ×1, R3 ×2, R4 ×2, R5 ×1. The other 6 are pins that already passed: the Base round trip None → base, redo kept by cancel, redo == committed, move→rotate→scale→move(0), nested groups bare/list/leaves, and sessions on two documents. Suite: **145 tests, all green.**
+
+### Remaining doubts
+- The (a) choice of base-only (Count 1) rather than an empty array, if the hidden suite wants a different number for an invalid spacing.
+- (d) is a judgement call; if the team rules the other way, the change belongs in `utils.filter_objects` (drop the base when its array is also selected and `copy` is False), so that move, rotate, scale and the preview stay identical.
+- Proxy state (`props_changed`) is outside the transaction snapshot. I found no path where that leaves a wrong shortcut (clearing it can only force a rebuild), but it remains a structural weakness of the stand-in.
