@@ -1,62 +1,48 @@
 # takeoff-engine
 
-The headless core of a construction takeoff application: measurement, scale,
-roll-up, persistence, and the tool surface an assistant drives it through.
-No DOM, no PDF library, no third-party dependency.
+This is the part of a construction takeoff app that turns marks on a drawing into quantities an estimator can order from. Trace a wall and the engine uses the sheet scale to find its length, then applies the right height to get its area. Trace a floor and the engine accounts for its cut-outs before rolling up the finish and its supporting materials.
 
-## Running it
+The same engine handles edits, saving and reopening projects, CSV exports, and the API an assistant can call. It runs without a browser, PDF library, or third-party dependencies.
 
-```
-npm test                       # or: node --test test/*.test.js
-node --test test/scale.test.js # one file
-node fixtures/build-fixture.mjs  # regenerate the demo project
-```
+## Running the tests
 
-Node 20 or newer. Nothing to install.
+Use Node 20 or newer. There’s nothing to install.
 
-## The layers
-
-```
-        constants.js  num.js  units.js  geometry.js
-                          |
-                       scale.js        a drawing scale, from any of three doors
-                          |
-         model.js  --  pricing.js      what one measurement is worth
-                          |
-                   recalibrate.js      what a sheet is worth after a rescale
-                          |
-       rollup.js   multiplier.js       what a condition is worth
-                          |
-        document.js   editing.js       saving, loading, and editing
-                          |
-       exportCsv.js      api.js        what leaves the engine
+```sh
+npm test                          # Run the full suite
+node --test test/*.test.js         # Run the full suite directly
+node --test test/scale.test.js     # Run just the scale tests
+node fixtures/build-fixture.mjs    # Regenerate the demo project
 ```
 
-| module | what it owns |
+## Finding your way around
+
+If you’re tracing a quantity through the code, start with `scale.js` and `pricing.js`. The first tells you how many feet a pixel represents. The second tells you what a particular trace measures at that scale. From there, `rollup.js` shows how those quantities become totals by finish, sheet, and material. If you’re following a recalibration, `recalibrate.js` is where the measurements are recalculated from the geometry.
+
+| Module | Where to look |
 | --- | --- |
-| `constants.js` | ids, the render baseline, palettes, the role vocabulary |
-| `num.js` | rounding and "is this a number or an absence" |
-| `geometry.js` | ring area and perimeter, run length, interior voids |
-| `units.js` | imperial/metric at the edges; the engine is feet inside |
-| `scale.js` | the standard scales, and reading a scale off a note, a calibration or imported metadata |
-| `model.js` | the record shapes and their invariants, in prose and in guards |
-| `pricing.js` | the one role-aware pricer every surface goes through |
-| `recalibrate.js` | repricing a sheet when its scale changes |
-| `rollup.js` | conditions, sheets, materials, the breakdown |
-| `multiplier.js` | the one rule for a condition's multiplier |
-| `document.js` | the saved document: build, parse, migrate, heal |
-| `editing.js` | copy, paste, duplicate, set/clear a height, reassign, un-cut |
-| `exportCsv.js` | the files an estimator hands to purchasing |
-| `api.js` | a session and the named operations an assistant calls |
+| `constants.js` | IDs, the render baseline, palettes, and measurement roles |
+| `num.js` | Rounding and the rules for distinguishing numeric values from missing ones |
+| `geometry.js` | Ring areas and perimeters, run lengths, and interior voids |
+| `units.js` | Imperial and metric conversion at the boundaries. The engine works in feet internally. |
+| `scale.js` | Standard scales and scale input from drawing notes, calibration, or imported metadata |
+| `model.js` | Record shapes, their documented rules, and the guards that check them |
+| `pricing.js` | Calculating quantities by role and resolving the height used for a wall |
+| `recalibrate.js` | Remeasuring a sheet after its scale changes |
+| `rollup.js` | Totals by condition and sheet, material quantities, and the line-by-line breakdown |
+| `multiplier.js` | Applying a condition’s multiplier |
+| `document.js` | Building, parsing, migrating, and repairing saved projects |
+| `editing.js` | Copy, paste, duplicate, set or clear a wall height, reassign a measurement, and undo a cut-out |
+| `exportCsv.js` | The CSV files an estimator can hand to purchasing |
+| `api.js` | Session state and the named operations exposed through the API |
 
-## Vocabulary
+## Terms you’ll see in the code
 
-* **condition** — a finish or scope. Owns defaults and commercial knobs.
-* **measurement** (a *shape* in the code) — one traced thing, in one role.
-* **role** — `floor_area`, `deduct`, `surface_area` (a wall), `linear`, `count`.
-* **sheet** — one drawing page. Has a scale, in `feet_per_px`.
-* **feet_per_px** — real feet per image pixel, at `RENDER_SCALE`.
-* **verts_norm** — a measurement's vertices, 0..1 of the sheet frame.
-* **computed** — the cached quantities. Priced from `verts_norm` and the scale.
-* **cut-out** — a deduct reconciled into a floor area's own geometry as a void.
-  It carries the parent's frozen pre-cut snapshot so it can be undone later.
+- **Condition** means a finish or scope, such as painted walls or plank flooring. It holds defaults for its measurements and settings such as waste and multipliers.
+- **Measurement**, called a *shape* in the code, is one traced item with one role.
+- **Role** tells the engine how to measure the trace. The supported roles are `floor_area`, `deduct`, `surface_area` (a wall), `linear`, and `count`.
+- **Sheet** is a drawing page with its own scale.
+- **`feet_per_px`** is the number of real-world feet represented by one image pixel at `RENDER_SCALE`.
+- **`verts_norm`** holds the vertices as coordinates from 0 to 1 within the sheet. Recalibrating the sheet changes the quantities while those coordinates stay in place.
+- **`computed`** holds the cached quantities calculated from the geometry, sheet scale, and any inputs the role requires. For a wall, that includes its effective height.
+- **Cut-out** is a deduction that becomes a void in the floor’s geometry. It keeps a snapshot of the floor before the cut so the original can be restored later.

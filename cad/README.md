@@ -1,77 +1,53 @@
 # draftkit
 
-The placement subsystem of a parametric CAD workbench: the modification
-functions (move, rotate, scale), the parametric Array object, and a preview
-session. Pure Python, no third-party dependency.
+Draftkit is the part of a parametric CAD workbench that handles where things go. It includes Move, Rotate, and Scale, the Draft Array that places copies of a base object, and a preview session that lets you try a transformation before committing it.
 
+The whole package runs in Python. You can follow a placement from the command that changes it to the array that recomputes from it without building the FreeCAD kernel.
 
+## Running the tests
 
-## Running it
+Use Python 3.9 or newer. There are no third-party dependencies to install.
 
+```sh
+python3 run_tests.py             # Run the full suite
+python3 run_tests.py test_array  # Run just the array tests
 ```
-python3 run_tests.py                 # everything
-python3 run_tests.py test_array      # one module
-```
 
-Python 3.9 or newer. Nothing to install.
+## What comes from FreeCAD
 
-## What is real and what is a stand-in
+In FreeCAD, a C++ extension supplies the kernel types and document framework. This package uses two small Python stand-ins so you can run the tests directly.
 
-Upstream, the kernel types and the document framework are a C++ extension
-module. Building that is not part of this exercise, so:
-
-| file | what it is |
+| File | What’s in it |
 | --- | --- |
-| `FreeCAD.py` | **a stand-in.** Pure Python `Vector`, `Rotation`, `Placement`, the document, the property framework, transactions. Written to match the documented and observable behaviour of the real classes; the docstring says exactly which behaviours. |
-| `Part.py` | **a stand-in.** Polyline geometry only — `Vertex`, `Edge`, `Wire`, `Compound` — enough to stamp a shape at a placement and measure the result. |
-| `DraftVecUtils.py` | upstream code, with preference lookups replaced by a module constant. |
-| `draftkit/` | upstream code, restructured, with GUI and translation plumbing removed, plus one module that does not exist upstream. |
+| `FreeCAD.py` | Python versions of `Vector`, `Rotation`, and `Placement`, along with the document, property, and transaction machinery. The module docstring lists the FreeCAD behaviors it models. |
+| `Part.py` | Polyline geometry with `Vertex`, `Edge`, `Wire`, and `Compound`. It’s enough to place a shape and check where its points end up. |
+| `DraftVecUtils.py` | Upstream vector helpers. A module constant takes the place of the original preference lookups. |
+| `draftkit/` | Restructured upstream Draft code with the GUI and translation code removed. It also contains the preview module written for this package. |
 
-The stand-ins are not the exercise, but they are worth reading: they are the
-statement of what a placement means here, and several behaviours above them
-depend on knowing precisely which of two compositions a method performs.
+If a rotation lands somewhere you didn’t expect, start with `Placement` in `FreeCAD.py`. The side you compose on determines which coordinate frame you’re working in, and that difference is easy to miss if you only test objects in their default placement.
 
-## The layers
+## Finding your way around
 
-```
-        FreeCAD.py            Part.py          the kernel stand-ins
-             |                   |
-        DraftVecUtils.py    draftutils/        vector maths, type and group helpers
-             |                   |
-                draftobjects/                  parametric objects
-             base  ->  draftlink  ->  array
-                       wire
-                        |
-                draftfunctions/                operations on existing objects
-             move    rotate    scale    preview
-                        |
-                  draftmake/                   factories
-```
-
-| module | what it owns |
+| Module | Where to look |
 | --- | --- |
-| `draftutils/utils.py` | type identification, group expansion, closed-edge test |
-| `draftobjects/base.py` | the scripted-object base class and its change tracking |
-| `draftobjects/draftlink.py` | an object whose shape is copies of another's |
-| `draftobjects/wire.py` | a polyline with local points and a placement |
-| `draftobjects/array.py` | the Array: parameters in, placements out |
-| `draftfunctions/move.py` | move and copy, whole objects and sub-elements |
-| `draftfunctions/rotate.py` | rotate and copy |
-| `draftfunctions/scale.py` | scale about a centre |
-| `draftfunctions/preview.py` | a transformation shown before it is committed |
-| `draftmake/` | factories that create objects in a document |
+| `draftutils/utils.py` | Type checks, group expansion, and the closed-edge test |
+| `draftobjects/base.py` | Common code for scripted objects, including change tracking |
+| `draftobjects/draftlink.py` | Objects whose shape is made from copies of another object |
+| `draftobjects/wire.py` | A polyline’s local points and placement |
+| `draftobjects/array.py` | How array parameters become placements for each copy |
+| `draftfunctions/move.py` | Moving and copying whole objects or sub-elements |
+| `draftfunctions/rotate.py` | Rotating and copying objects |
+| `draftfunctions/scale.py` | Scaling objects about a center |
+| `draftfunctions/preview.py` | Showing a transformation across a selection, then committing or cancelling it |
+| `draftmake/` | Factories that create objects in a document |
 
-## Vocabulary
+For a concrete path through the code, follow an array from `draftmake/` to `draftobjects/array.py`, then look at `draftfunctions/preview.py` to see what happens when you preview a move on its base.
 
-* **placement** — position plus rotation. `A * B` applies `B` first.
-* **`comp`** — which side a rotation composes on. `comp=True` reads the centre
-  in global coordinates (what a shape rotation does); `comp=False` reads it in
-  the placement's own frame. They agree only on an identity placement.
-* **scripted object** — a document object whose behaviour lives on its
-  `Proxy`: the document calls `execute`, `onChanged`, `onDocumentRestored`.
-* **derived property** — one the object computes rather than the user setting.
-  `Count` and `PlacementList` on an Array.
-* **`props_changed`** — what changed since the last `execute`. Used to skip a
-  rebuild that a placement-only change does not need.
-* **recompute** — the document walks its objects in dependency order and
-  executes the touched ones and everything downstream of them.
+## Terms you’ll see in the code
+
+- **Placement** is position plus rotation. In `A * B`, `B` applies first.
+- **`comp`** controls which side a rotation composes on. With `comp=True`, composition is on the left and the center is in global coordinates, as it is when rotating a shape. With `comp=False`, composition is on the right and the center is in the placement’s local frame. An identity placement makes the frames coincide, so use an already transformed object to check the difference.
+- **Scripted object** means its behavior lives on its `Proxy`. The document calls methods such as `execute`, `onChanged`, and `onDocumentRestored`.
+- **Derived properties** are computed from the object’s inputs. An array’s `Count` and `PlacementList` describe the copies it shows after recompute.
+- **`props_changed`** tracks which properties changed since the last `execute`. Objects without dependencies can use it to skip a rebuild when only their placement changed.
+- **Recompute** walks the document in dependency order and executes touched objects and the objects that depend on them.

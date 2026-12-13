@@ -1,83 +1,63 @@
-# revailo: two half-finished features, finished
+# Revailo: Finishing two features in takeoff and CAD
 
-This repo holds two small but real engineering subsystems. Each one arrived with a feature part-way built, and its original author was gone. The data model had moved on, only some of the code had followed, and both test suites were green even though both systems produced wrong numbers.
+This repo contains two small engineering tools I picked up partway through a feature. In both cases, the data model had changed, but some of the code still followed the old rules. Both test suites passed when I started. Both tools were already producing wrong numbers.
 
-The job was to finish each feature, find and fix whatever else was wrong, prove it with tests, and hand it back honestly. The full brief is in [task-specification.md](task-specification.md).
+I finished the features, traced the calculation errors I found, and added tests that check the results against hand calculations. Those numbers have practical consequences. Contractors order material from takeoff totals, and CAD placements determine where parts get cut.
 
-Both systems produce numbers that people act on: **material gets ordered and parts get cut.** That sets the standard for everything here. A number that is wrong, impossible, or quietly substituted for another counts as a defect, even when nothing crashes and every test passes.
+The original brief is in [task-specification.md](task-specification.md).
 
-## The two products
+## Construction takeoff engine ([`takeoff/`](takeoff/))
 
-### A. Construction takeoff engine: [`takeoff/`](takeoff/) (JavaScript)
+Before a contractor can bid or order material, an estimator measures the building from its drawings. The takeoff engine turns those measurements into quantities the contractor can buy, such as 1,240 square feet of LVT-1 and three gallons of adhesive.
 
-**The business problem.** Before a flooring or finishes contractor can bid or order, an estimator works through the building drawings and measures everything that will be built: floor areas, wall runs, base trim, fixture counts. This is the *takeoff*. The engine turns those traced shapes into the quantities each trade buys ("1,240 SF of LVT-1, 3 gal of adhesive"). If a number is wrong, the wrong amount of material arrives on site.
+Previously, every wall with the same finish inherited a single height from its finish condition. That works until you get to a stair soffit, or a wall you’re measuring for base trim alone. A wall can now specify its own height. If it doesn’t, it uses the condition height.
 
-**The feature.** Previously every wall of a finish took its height from that finish (the *condition*): one height for every wall of that finish. Real buildings don't work that way. A stair soffit isn't the height of the room it's in, and some walls are measured only for their length, because base trim runs along them while the wall itself isn't painted. So **each wall can now state its own height**, which overrides the condition's.
+The trickiest value was `0`. It means the wall contributes no area, but its length still counts toward base trim. That meaning has to hold when you paste a wall onto a sheet at a different scale, recalibrate the sheet, or save and reopen the file. Older files also need to reopen with the same quantities they had before. The on-screen readout, CSV, API, and line-by-line breakdown all show the height used in the area calculation.
 
-**The hard parts:**
-* A stated height of **0** is a real answer (no wall area, but the length still counts). It must never be confused with "no height of its own".
-* That distinction has to survive every path: copy/paste across sheets at different scales, recalibrating a sheet, saving and reopening, and opening files written by older builds without their numbers moving.
-* Every report (the on-screen readout, the CSV, the API an AI assistant drives, the line-by-line breakdown) must quote the height the area was actually priced at.
+I fixed 19 defects in takeoff. An imported 1:50 sheet priced areas at four times their correct value. Recalibrating a sheet scaled area by the linear factor, giving 400 SF in a case that should have produced 800 SF. A floor could report a negative area and pull down the wall total. And a wall with an explicit height of zero could silently get priced at the full condition height.
 
-### B. CAD placement and preview: [`cad/`](cad/) (Python)
+## CAD placement and preview ([`cad/`](cad/))
 
-**The business problem.** This is a parametric CAD workbench, modelled on FreeCAD's Draft module. Objects have a *placement* (position plus rotation). Some objects are *parametric*: an **Array**, for example, owns a base shape plus some numbers and derives where each copy goes. Its derived state has to describe what's on screen after every recompute.
+This is a Python CAD workbench modeled on FreeCAD’s Draft module. Objects have a placement that defines their position and rotation. Parametric objects, such as arrays, use that placement and their own parameters to calculate where their copies go. After a recompute, the calculated layout has to match what’s on screen.
 
-**The feature.** Move, Rotate and Scale used to apply instantly. Interactive tools need to **preview** a transformation over a whole selection, let the user drag it around, and only then commit or cancel.
+Move, Rotate, and Scale used to apply immediately. They can now preview a transformation across a whole selection while the user drags, then commit or cancel it. Each drag update starts from the original state, so moving back and forth doesn’t introduce drift. Commit applies the exact values shown in the preview and creates one undo step. Cancel restores the original document, including downstream arrays, and adds nothing to the undo stack.
 
-**The hard parts:**
-* A preview holds *one* transformation, not an accumulating history. Dragging back and forth must not drift.
-* What gets committed is *exactly* what was shown, bit for bit, and it is one undo step.
-* Cancel restores the document *exactly*, including arrays downstream of what moved, and leaves nothing on the undo stack.
-* A zero transformation is still a transformation. One object behaves exactly like a list of one, including for groups.
-* Rotations about a centre mean different things in global and local frames. The two only agree on an unrotated object, which is the case everyone tests by hand.
+A zero transformation still goes through the same preview flow, and passing a single object behaves the same as passing a list containing it, including when that object is a group. Rotation about a center also respects the chosen coordinate frame. Testing with an already rotated object exposed a global-versus-local bug that’s easy to miss when the object starts unrotated.
 
-## What we found and fixed
+I fixed 17 defects in CAD. Arrays could keep showing old copies after recalculating to zero. Circular arrays could tilt out of plane when the base object was rotated. An array could keep a stale layout when it and its base moved together. Starting a preview could also discard an undo transaction that was already open.
 
-Both suites were green on arrival. Neither system was correct.
+## How I verified the work
 
-| | Pre-existing defects fixed | Examples | Feature |
-|---|---|---|---|
-| **Takeoff** | 19 | An imported 1:50 sheet priced areas **4× too large**. Rescaling a sheet scaled areas linearly instead of by the square (400 SF where 800 was right). A floor could total a **negative** area, which also reduced the wall total. A wall with height 0 silently priced at the full condition height. | Per-wall height: done |
-| **CAD** | 17 | Arrays that derived zero copies kept showing the old copies. Circular arrays went **out of plane** for any rotated base (the global/local frame trap). An array kept a stale layout when it and its base moved together. Starting a preview silently **destroyed an open undo step**. | Previewable placement: done |
+For each defect, I wrote a small reproduction, checked the expected result by hand, and added a regression test that fails on the original code. The added tests cover the requirements in the brief and include an end-to-end session for each product with hand-calculated results. The supplied suites are unchanged.
 
-Each defect was reproduced with a script and checked against a hand calculation before it was changed. Each one has a regression test that fails on the original code. Details are in [HANDOFF.md](HANDOFF.md).
+| Project | Supplied tests | Added tests | Passing |
+|---|---:|---:|---:|
+| Takeoff | 98 | 75 | 173 |
+| CAD | 75 | 77 | 152 |
 
-## How it is evaluated
+The private suite checks behavior against the brief. The live review walks through specific changes and asks for an adjustment when a requirement changes.
 
-1. **The supplied test suites** (98 takeoff, 75 CAD) must stay green. They still pass, **unmodified**.
-2. **The tests we added count as evidence.** What you choose to test shows what you decided each contract was. The added tests state what the code is *for*, not what it currently does:
-   * contract tests for every requirement in the brief;
-   * a regression test per defect;
-   * an end-to-end session per product, with hand-computed numbers.
+## Running the tests
 
-   | | Supplied | Added | Total |
-   |---|---|---|---|
-   | Takeoff | 98 | 75 | **173, all passing** |
-   | CAD | 75 | 77 | **152, all passing** |
-3. **A hidden private suite** tests *behaviour* against the brief. It doesn't care how a fix is shaped.
-4. **[HANDOFF.md](HANDOFF.md)** is the written account: findings, root causes, verification, regressions considered, what's unresolved, and a confidence level for each claim.
-5. **A live review** walks through specific changes and responds to a requirement changed on the spot.
-
-## Running it
+From the repo root, run each command separately.
 
 ```sh
-cd takeoff && npm test            # Node >= 20, no dependencies
-cd cad && python3 run_tests.py    # Python >= 3.9, no dependencies
+(cd takeoff && npm test)
+(cd cad && python3 run_tests.py)
 ```
 
-Each sub-project has its own README describing its layers: [takeoff/README.md](takeoff/README.md) and [cad/README.md](cad/README.md). In `cad/`, `FreeCAD.py` and `Part.py` are pure-Python **stand-ins** for the CAD kernel. They are deliberately left untouched.
+Takeoff requires Node 20 or later. CAD requires Python 3.9 or later. Neither suite needs extra dependencies. I ran both with Node 26 and Python 3.14.
 
-## Where to read next
+The [takeoff README](takeoff/README.md) and [CAD README](cad/README.md) describe how each project is organized. The pure-Python CAD kernel stand-ins, `FreeCAD.py` and `Part.py`, are unchanged.
 
-| If you want… | Read |
+## Handoff
+
+Both features are complete against the brief. A few product decisions are still open for confirmation. For example, this workbench treats a polar array count of zero as zero copies. Upstream FreeCAD shows the base object in that case.
+
+| If you’re looking for… | Start here |
 |---|---|
-| The original brief | [task-specification.md](task-specification.md) |
-| What was found, done, verified and left open | [HANDOFF.md](HANDOFF.md) |
-| Every judgement call, with alternatives (⚑ = please confirm) | [DECISIONS.md](DECISIONS.md) |
-| Per-finding reproductions with expected vs actual numbers | [takeoff/WORKNOTES.md](takeoff/WORKNOTES.md), [cad/WORKNOTES.md](cad/WORKNOTES.md) |
-| The history | `git log`. The first commit, `cce91f3`, is the code exactly as received |
-
-## Status
-
-Both features are finished to the brief, and both suites pass with Node 26 and Python 3.14. A few product decisions are flagged for confirmation in [DECISIONS.md](DECISIONS.md). One example: a polar array with a count of 0 now means "no copies", whereas upstream FreeCAD shows the base object.
+| The original requirements | [task-specification.md](task-specification.md) |
+| What I found, what changed, how I verified it, and where I’m less certain | [HANDOFF.md](HANDOFF.md) |
+| Judgment calls and the options I considered, with ⚑ marking decisions to confirm | [DECISIONS.md](DECISIONS.md) |
+| Reproductions with expected and actual values | [Takeoff work notes](takeoff/WORKNOTES.md) and [CAD work notes](cad/WORKNOTES.md) |
+| The starting point and change history | `git log`. The first commit, `cce91f3`, contains the code as I received it. |

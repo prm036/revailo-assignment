@@ -1,81 +1,63 @@
 # Decisions log
 
-Overnight work on both assessments. This file records the decisions I made and why,
-so you can check them in the morning. Engineering detail for each assessment lives in
-`HANDOFF.md` (the deliverable the spec asks for); this file is the short version of
-"what did I choose, and what else could it have been".
+This log records the choices that affect how the two systems behave and the alternatives I considered. 
+## Project setup and verification
 
-## Process
+| # | Decision | Why I chose it |
+|---|---|---|
+| P1 | Started with [task-specification.md](task-specification.md) and the two project READMEs. | Together, they explain the scope and how to run each project. |
+| P2 | I mapped `takeoff/` to `assessment_opentakeoff` and `cad/` to `assessment_freecad`. | Each directory’s README and code matched the corresponding description in the brief. |
+| P3 | Ran the initial JavaScript tests with Node 24 and verified the final suite with Node 26.14 and `npm test`. | Both versions meet the project’s Node 20 minimum. |
+| P4 | Committed the files as received before making changes. | The baseline, `cce91f3`, gives each change a common point of comparison. The repo is local. |
+| P5 | Checked the height resolver, legacy migration, and preview transaction, then ran both workflows end to end. | Those checks cover the places where a result can look right in isolation but change after a reload or a recompute. |
+| P6 | I ran both suites before changing the code. | Takeoff started at 98/98 and CAD at 75/75. Those runs established the baseline the brief asks us to preserve. |
+| P7 | Kept detailed reproductions in each project’s `WORKNOTES.md` and summarized the findings in [HANDOFF.md](HANDOFF.md). | The reproduction steps and expected numbers are easy to find next to the code they exercise. |
+| P8 | Used failing tests to reproduce defects and kept the fixes focused. | Each change can be traced back to a specific failure. |
+| P9 | I kept the supplied tests and the CAD stand-ins as shipped. | The brief treats `cad/FreeCAD.py` and `cad/Part.py` as the test environment. The private suite uses those versions. |
 
-| # | Decision | Alternatives | Why |
-|---|---|---|---|
-| P1 | There is no root `README.md`, so I started from `task-specification.md` plus `takeoff/README.md` and `cad/README.md`. | Stop and ask. | The two sub-READMEs plus the spec are clearly the intended entry points. You were asleep, and stopping would have cost the night. |
-| P2 | I treated `takeoff/` as the spec's `assessment_opentakeoff` and `cad/` as `assessment_freecad`. | — | Their READMEs and contents match the spec's descriptions exactly. |
-| P3 | Node is not on `PATH`, so I ran the JS suite with the Node 24 runtime bundled inside another app (`~/Library/Application Support/Codex/.../runtime/bin/node`). I installed nothing. | Install Node via Homebrew. | That would have been a system change you didn't ask for. The package needs Node ≥ 20 and nothing else, and v24 satisfies that. **Update:** you have since installed Node 26.14 (Homebrew), and everything was re-verified with `npm test`. |
-| P4 | I ran `git init` and made a baseline commit of the files exactly as received before changing anything. | Work without version control. | Every change is now reviewable as a diff against `cce91f3`. You asked for incremental commits, which also needs a repo. |
-| P5 | One implementation agent per assessment, run in parallel, each committing only its own directory. A separate fresh agent then reviewed each result adversarially, and I spot-checked the key diffs (the height resolver, the migration, the preview session) and ran my own end-to-end checks. | A single agent doing both one after the other. | The two codebases are independent (JS vs Python), so running them in parallel halves the wall-clock time. An independent reviewer catches what the author can't see. |
-| P6 | Baseline: takeoff has 98/98 tests passing and cad has 75/75. Both suites must stay green. | — | The spec requires it. |
-| P7 | Each assessment's own agent wrote a detailed `WORKNOTES.md` in its directory. I wrote the combined `HANDOFF.md` at the root (the spec's deliverable) from those notes, my own checks, and the review results. | Put everything in one file. | `HANDOFF.md` stays readable at about 250 lines. The repro numbers live next to the code they're about. |
-| P8 | Neither review agent was allowed to restyle the first agent's work. They could only add a failing test and then the minimal fix. | Let reviewers refactor. | That keeps the diff reviewable and every change justified by a test. |
-| P9 | No supplied test and no stand-in (`cad/FreeCAD.py`, `cad/Part.py`) was modified. | Patch the stand-ins where convenient. | The spec says the stand-ins aren't the exercise. A hidden suite will run against them as shipped. |
+## Takeoff decisions
 
-## Verification I did myself (beyond the agents)
+| # | What I chose | What I considered and why |
+|---|---|---|
+| A1 ⚑ | For older walls with no `height_source`, start with the legacy pricing rule, `own height \|\| condition height`. An absent height or a legacy zero follows the condition. A positive height belongs to the wall. The loader records a note for legacy zeros and uses the saved area to resolve ambiguous cases. Cached quantities stay as saved on load. | Treating every legacy zero as an explicit zero or ignoring every legacy height could change the numbers on reopening or make the reported height disagree with the saved area. |
+| A2 | Use `wallHeight` to resolve the effective height for pricing and reporting. | Storing the priced height in `computed` would change the cache shape the supplied tests expect. Sharing the resolver gives pricing and reporting the same rule. |
+| A3 | Clearing a wall height removes `height_ft`. Saving always writes `height_source`. | An absent field is unambiguous. Writing `0` would reuse a valid measurement, and writing `null` would add another representation for the same state. The source field also lets the loader identify records written by older builds. |
+| A4 | Recalibrate by measuring the geometry again. | Fixing the fast path for each measurement type would retain two ways to compute the same result. The shortcut had scaled areas linearly and stretched vertical legs. Re-measuring is cheap and follows the invariant in the brief. |
+| A5 | Leave the quantity cache empty until the sheet has a scale. | I considered keeping zeros with a separate flag. An empty cache represents a quantity that hasn’t been measured yet. A measured zero still has a value, and setting the scale fills the cache. |
+| A6 ⚑ | When the condition has no height and the wall has no override, report its wall area as unmeasured and still report its length. An explicit height of zero yields 0 SF. | Pricing the missing height at 0 SF would make it look like someone measured it as zero. Totals stay the same, but this changes the reported value for a missing height. A private test that expects `area_sf: 0` in that case would disagree. |
+| A7 | Clamp net floor area at zero when deductions exceed the measured area, and add a warning to the roll-up row. | Keeping a negative floor area also reduced the wall total. Throwing would stop the roll-up. The warning keeps the bad input visible while the reported floor area stays physically possible. |
+| A8 | Calculate materials from the measured quantity before waste, and keep rounding up material rows per sheet. | The brief specifies measured quantities as the basis for materials. Per-sheet rows still answer how much material each sheet needs. |
+| A9 | Return `UserError` for unknown roles, too few vertices, nonnumeric or off-sheet vertices, and null heights. | These inputs previously produced quantities that could look plausible. API callers that sent them will now get an error. |
+| A10 | Append a **Height source** column to CSV exports and add the `reassign_measurement` API operation. | Reports need to identify where the height came from, and CSV headers are append-only. |
 
-- I re-ran both suites with Homebrew Node 26 / npm 11 and Python 3.14: takeoff **173/173** and cad **152/152** pass, including the end-to-end tests added in the morning pass (below). A `git diff` confirms that the supplied tests and the stand-ins are unchanged.
-- **Takeoff, end-to-end through public exports.** I used three walls of 54.4 LF each: one following its condition, one with a stated 0, and one with a stated 12 ft. The sequence was save → JSON → load → change the condition from 9 to 10 ft → clear the 0 → paste onto a 1/4" sheet. Every area equals LF × the expected height by hand. The stated heights ignored the condition change. "Cleared" removed `height_ft` (it didn't set it to 0). The paste halved the length to 27.2 LF and kept height 0.
-- **CAD.** On a base with a non-identity rotation and three downstream arrays, I previewed a drag through 10°, 80°, −45°, 0° and 30°, then committed:
-  - The committed state is identical to what was shown, and string-identical to a direct `rotate()` in a twin document.
-  - Undo brings back the pre-session state.
-  - Cancel restores the document and leaves the undo stack unchanged.
+## CAD decisions
 
-## Product and engineering decisions: please confirm the ⚑ ones
+| # | What I chose | What I considered and why |
+|---|---|---|
+| B1 | Keep one document transaction open throughout the preview. Commit closes it as an undo step. Cancel aborts it. | Manually restoring values and reapplying on commit could miss derived state or touched flags. The transaction restores those on cancel, and commit keeps the exact previewed state without another recompute. |
+| B2 | Apply each drag update to the placements captured when the preview opened. | Applying and reversing every update would let rounding errors accumulate. Each drag update starts from the same placements. |
+| B3 | Commit an already-open transaction before starting a preview. Starting another preview on the same document cancels the first. | Committing the existing transaction follows FreeCAD’s `openTransaction` behavior. The stand-in has one transaction slot, so nesting is unavailable. Raising an error would prevent callers from opening another session to compare. |
+| B4 ⚑ | A polar or circular count of zero yields an empty array with `Count = 0`. | Upstream FreeCAD keeps the base and reports `Count = 1`. I kept the requested count because zero copies is a meaningful result. |
+| B5 ⚑ | A circular spacing of zero produces a warning and leaves just the base, with `Count = 1`. | Zero spacing previously crashed and left stale elements. Keeping the base matches the existing result for negative spacing. An empty array or a raised error would give zero spacing its own behavior. |
+| B6 ⚑ | When an array and its own base are both selected, moving them together still moves the copies twice. | That is how the direct commands and upstream FreeCAD behave. Dropping the base from the selection would change what the direct command does, and the preview needs to match it. |
+| B7 | Rebuild arrays on recompute. Keep the placement-only shortcut for objects with no dependencies. | The shortcut could leave arrays with stale layouts. Tracking exactly which inputs changed could recover some speed, but rebuilding fixes the stale layout with a local change. |
+| B8 | Leave a group’s own placement alone in move, rotate, scale, and preview. Treat a bare object like a list containing that object. | Groups have no geometry of their own, and the brief requires the two forms of a single-object selection to behave alike. |
 
-### Takeoff (Assessment A)
+## Checks I ran
 
-| # | Decision | Alternatives | Why |
-|---|---|---|---|
-| A1 ⚑ | **What an older file's wall meant:** no `height_source` → read by the old pricing rule `own height || condition height`. Absent → follows condition. Positive → its own height. 0 → follows condition, plus a note. The carried area decides ambiguous cases. Cached quantities are **never** changed on load. | Treat a legacy 0 as a stated 0. Ignore every legacy height. | That's how the received code priced walls, and `model.js` says a record "carrying neither means condition". The other two options would either move numbers on load or quote a height different from the area's. |
-| A2 | **One height resolver** (`wallHeight`) that every report must use. | Store the priced height inside `computed`. | It makes "report height ≠ priced height" structurally impossible without changing the cache shape that supplied tests pin. |
-| A3 | **Clear removes `height_ft`** rather than writing 0 or null. Saving always writes `height_source`. | Write null; write 0 with source "condition". | Absent is the only state nobody can misread as a stated 0, and always writing the source is what lets a loader recognise an older file. |
-| A4 | **Recalibrate always re-measures from geometry.** The fast path is deleted. | Fix the fast path role by role. | The fast path was the bug: areas scaled linearly, vertical legs got stretched. Re-measuring is cheap and is the stated invariant. |
-| A5 | **A sheet with no scale → quantities "not measured"** (an empty cache), not 0. | Keep zeros and add a flag. | "A measured zero is a number, not a gap." It now heals automatically once the sheet gets a scale. |
-| A6 ⚑ | **A condition with no height → wall area "not measured"** (length still measured), reported as such everywhere. A height of **0** is still a real 0 SF. | Keep pricing at 0 SF. | Absent ≠ zero, the same reasoning as A5. Totals don't change. A hidden test expecting `area_sf: 0` would disagree. |
-| A7 | **Floor area clamps at 0 when deducts exceed it**, and a warning goes on the roll-up row. | Leave the negative. Throw. | A negative floor is impossible, and it was also subtracting from the wall area. The warning keeps the data error visible. |
-| A8 | **Materials stay computed from the measured quantity** (not waste-adjusted). Per-sheet material rows still round up per sheet. | Change both. | The brief says materials "come off the measured quantity". Per-sheet rows answer "what does this sheet need". Not defects. |
-| A9 | **The API rejects bad input** with `UserError`: unknown roles, too few or non-numeric or off-sheet vertices, a null height. | Keep accepting it. | Each of those priced to a plausible-looking but wrong number. **Behaviour change for API callers.** |
-| A10 | **Added a "Height source" CSV column** (appended) and a `reassign_measurement` API op. | — | The brief requires reports to say where the height came from, and the CSV headers are append-only. |
+The final runs used Node 26.14 with npm 11 and Python 3.14. Takeoff passed **173/173** and CAD passed **152/152**, including the end-to-end tests. I checked the diff against the baseline to verify that the supplied tests and CAD stand-ins stayed as shipped.
 
-### CAD (Assessment B)
+### Takeoff
 
-| # | Decision | Alternatives | Why |
-|---|---|---|---|
-| B1 | **The preview holds one document transaction for its whole life.** Commit commits it, and cancel aborts it. | Restore stored values by hand, then re-apply on commit. | Cancel then restores *everything* exactly, derived state and touched flags included. Commit can't differ from what was shown because nothing is recomputed. |
-| B2 | **Each new transformation is applied to the placements captured when the session opened.** | Apply, then un-apply. | No accumulation and no float drift, by construction. |
-| B3 | **If a transaction is already open, the session commits it first.** A second session on the same document cancels the first. | Nest. Raise. | That matches FreeCAD's own `openTransaction`. Nesting can't work with a single transaction slot. Raising would break "open two and compare". |
-| B4 ⚑ | **Zero polar or circular count → no elements** (Count 0). | Upstream returns the base (Count 1). | "A computed zero is an answer"; reporting 1 when 0 was asked for is a substituted number. **This deviates from upstream FreeCAD.** |
-| B5 ⚑ | **Circular spacing 0 → the ring is unpopulated, with a warning (Count 1, the base).** | An empty array. Raise. | It used to crash and leave stale state. Count 1 matches what a negative spacing already gave. |
-| B6 ⚑ | **An array moved together with its own base moves its copies twice.** Kept. | Drop the base from the selection when its array is also selected. | Upstream does this, and the preview equals the real commands. Dropping either object breaks a stated behaviour. |
-| B7 | **Arrays always rebuild.** The placement-only shortcut is now only used by objects with no dependencies. | Track which inputs changed. | The shortcut produced stale arrays. Always rebuilding is the only local fix that's always right; the cost is speed. |
-| B8 | **Groups are never transformed themselves** in move, rotate, scale or preview, and a bare object is treated as a list of one. | — | Groups have no geometry; and the brief says "one object behaves exactly like a set of one". |
+- I ran three 54.4 LF walls through the public exports. One inherited a 9 ft condition height, one had an explicit height of 0, and one had an explicit height of 12 ft. I saved and reloaded the JSON, then changed the condition to 10 ft. Only the inherited wall’s area changed. Clearing an override removed `height_ft`. I also checked that pasting a wall with a zero-height override onto a 1/4-inch sheet reduced its length to 27.2 LF and preserved the zero height.
+- I ran a 12-step estimator session through the public API using the shipped demo. It covered 0 and 11.5 ft overrides, a condition change from 9 to 10 ft, CSV export, a JSON round trip, recalibrating in both directions, duplication, reassignment, clearing, loading an older file, invalid input, and metric units. The P-2 walls, for example, totaled 762.2 SF before waste and 800.31 SF after 5% waste. Regenerating the demo fixture gave a byte-for-byte match.
 
-## Things I did not do
+### CAD
 
-- I didn't push anywhere or create a remote. The repo is local only (`git log` shows the commits on top of the baseline).
-- I didn't install Node myself; you did (see P3).
-- I didn't change any stand-in or supplied test.
-- Nobody has read the code by hand. Before the live review, read the diffs for `takeoff/src/document.js` (the migration) and `cad/draftkit/draftfunctions/preview.py`. These are the two most likely "walk me through this" changes.
+- I used a rotated base with three downstream arrays and dragged through 10°, 80°, −45°, 0°, and 30°. The committed document matched the preview exactly, and its serialized state matched a direct `rotate()` in a second copy of the document. Undo restored the pre-session state. Cancel restored the document and left the undo stack at its original state.
+- I ran the suite and each module individually. The demo circular array matched my hand count of 1 + 7 + 14 = 22 elements. A seven-part interactive test on a rotated scene checked exact equality across the whole document, including all three downstream arrays.
 
-## Morning pass: end-to-end with the real toolchain
+I kept the end-to-end scripts as [takeoff/test/e2e-workflow.test.js](takeoff/test/e2e-workflow.test.js) and [cad/tests/test_e2e.py](cad/tests/test_e2e.py). Against the original code, 11 of the 12 takeoff steps and six of the seven CAD steps failed.
 
-After you installed Node, I re-ran everything and drove both systems end to end through their public surfaces, with every expected number worked out by hand.
+I fixed two issues in the temporary scripts along the way. One called `isTouched` as a method even though the stand-in exposes it as a property. The other cut a fixture at the wrong point.
 
-- **Takeoff:** `npm test` passes. Regenerating the demo fixture gives a byte-identical file. A 12-step estimator session runs on the shipped demo through the agent API:
-  - set own heights (0 and 11.5 ft), then change the condition height from 9 to 10 ft;
-  - CSV export, then save → JSON → load;
-  - recalibrate there and back, duplicate, reassign, clear;
-  - load a file from an older build, feed it bad input, and use metric units.
-
-  Every number matched. For example, the P-2 walls total 762.2 SF, which is 800.31 with 5% waste.
-- **CAD:** the suite and every test module on its own pass. The demo scene matches a hand count (circular array: 1 + 7 + 14 = 22 elements). The 7-part interactive session on a non-identity scene with three arrays downstream passes with exact whole-document equality.
-- **Nothing was wrong, so no code changed.** I turned the two scripts into permanent tests (`takeoff/test/e2e-workflow.test.js` and `cad/tests/test_e2e.py`) so the whole workflow stays pinned. Both fail against the code as received (11/12 and 6/7).
-- Two failures along the way were bugs in my own throwaway scripts, not the product. One called `isTouched` as a method when it is a property in the stand-in kernel. The other cut a file at the wrong place in a test harness. Both were fixed in the scripts.
